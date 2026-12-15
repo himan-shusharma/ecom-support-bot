@@ -1,9 +1,9 @@
 """Phase 1 deep-candidate retrieval contract (red/green TDD)."""
 
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from backend.app.repository import InMemoryRepository, PostgresRepository
+from backend.tests.fakes import FakeDatabase
 
 
 def _fallback() -> InMemoryRepository:
@@ -17,7 +17,7 @@ def _fallback() -> InMemoryRepository:
 
 def test_reranking_receives_candidate_depth_and_returns_final_depth() -> None:
     repo = PostgresRepository(
-        "dsn",
+        FakeDatabase(),
         _fallback(),
         voyage_api_key="key",
         enable_reranking=True,
@@ -47,7 +47,7 @@ def test_reranking_receives_candidate_depth_and_returns_final_depth() -> None:
 
 def test_shallow_corpus_returns_available_results_without_padding() -> None:
     repo = PostgresRepository(
-        "dsn",
+        FakeDatabase(),
         _fallback(),
         voyage_api_key="key",
         enable_reranking=True,
@@ -68,7 +68,9 @@ def test_shallow_corpus_returns_available_results_without_padding() -> None:
 
 
 def test_rerank_failure_is_marked_degraded() -> None:
-    repo = PostgresRepository("dsn", _fallback(), voyage_api_key="key", enable_reranking=True)
+    repo = PostgresRepository(
+        FakeDatabase(), _fallback(), voyage_api_key="key", enable_reranking=True
+    )
     candidates = [{"id": "a", "content": "doc", "title": "a", "score": 1}]
     with (
         patch.object(repo, "_hybrid_search", return_value=candidates),
@@ -81,17 +83,28 @@ def test_rerank_failure_is_marked_degraded() -> None:
 
 def test_production_repository_wiring_uses_configured_depths_and_reranking() -> None:
     from backend.app.agent import _repo_for_mode
+    from backend.app.config import Settings
+    from backend.app.repository import get_repository
+    from backend.tests.fakes import FakeDatabase
 
-    settings = SimpleNamespace(
+    settings = Settings(
         data_backend="postgres",
-        database_url="dsn",
+        database_url="postgresql://unused",
         voyage_api_key="voyage",
         enable_reranking=True,
         retrieval_candidate_depth=17,
         retrieval_final_depth=2,
     )
-    with patch("backend.app.agent.get_settings", return_value=settings):
-        repo = _repo_for_mode("phase3")
+    get_repository.cache_clear()
+    try:
+        with (
+            patch("backend.app.repository.get_settings", return_value=settings),
+            patch("backend.app.repository.get_database", return_value=FakeDatabase()),
+        ):
+            repo = _repo_for_mode("phase3")
+    finally:
+        get_repository.cache_clear()
+
     assert repo.enable_reranking is True
     assert repo.candidate_depth == 17
     assert repo.final_depth == 2

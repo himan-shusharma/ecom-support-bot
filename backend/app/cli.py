@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
+import os
 
+from .config import load_env_file
 from .data_loader import (
     export_orders_csv,
     import_knowledge_to_postgres,
     import_orders_to_postgres,
     load_olist_orders,
 )
+from .vectors import to_pgvector
 
 
 def main() -> None:
@@ -44,6 +46,7 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+    load_env_file()
 
     if args.command == "summarize-olist":
         rows = load_olist_orders(dataset_dir=args.dataset_dir, limit=args.limit)
@@ -96,17 +99,8 @@ def main() -> None:
 
 
 def _load_env_value(key: str) -> str | None:
-    env_path = Path(".env")
-    if not env_path.exists():
-        return None
-    for line in env_path.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, value = line.split("=", 1)
-        if k == key and value:
-            return value
-    return None
+    """Read a value after load_env_file() has populated the environment."""
+    return os.environ.get(key) or None
 
 
 def _load_database_url_from_env() -> str:
@@ -146,9 +140,8 @@ def _run_retrieval_comparison(database_url: str, voyage_api_key: str | None) -> 
         order by score desc limit 1
     """
 
-    from .repository import HYBRID_CONFIDENCE_THRESHOLD
+    from .relevance import CONFIDENCE_THRESHOLD as THRESHOLD
 
-    THRESHOLD = HYBRID_CONFIDENCE_THRESHOLD
     header = f"{'Query':<48}  {'FTS result':<26}  {'Hybrid result':<26}  Correct?"
     print(header)
     print("-" * len(header))
@@ -169,7 +162,7 @@ def _run_retrieval_comparison(database_url: str, voyage_api_key: str | None) -> 
 
                 if voyage_api_key and query in embeddings_map:
                     emb = embeddings_map[query]
-                    emb_str = "[" + ",".join(str(v) for v in emb) + "]"
+                    emb_str = to_pgvector(emb)
                     cur.execute(hybrid_sql, (query, emb_str))
                     hybrid_row = cur.fetchone()
                     if hybrid_row and hybrid_row[1] >= THRESHOLD:

@@ -17,7 +17,10 @@ import os
 import unittest
 
 from backend.app.data import KNOWLEDGE_BASE
-from backend.app.repository import HYBRID_CONFIDENCE_THRESHOLD, InMemoryRepository
+from backend.app.relevance import CONFIDENCE_THRESHOLD
+from backend.app.repository import InMemoryRepository
+from backend.app.vectors import cosine_similarity
+from backend.tests.env_helpers import read_env as _read_env
 
 SEMANTIC_QUERIES = [
     # (query, expected_document_title_substring)
@@ -82,20 +85,6 @@ def _integration_available() -> bool:
     return bool(os.getenv("VOYAGE_API_KEY") or _read_env("VOYAGE_API_KEY")) and bool(
         os.getenv("DATABASE_URL") or _read_env("DATABASE_URL")
     )
-
-
-def _read_env(key: str) -> str | None:
-    from pathlib import Path
-
-    env_path = Path(".env")
-    if not env_path.exists():
-        return None
-    for line in env_path.read_text().splitlines():
-        line = line.strip()
-        if line.startswith(key + "="):
-            value = line[len(key) + 1 :]
-            return value if value else None
-    return None
 
 
 @unittest.skipUnless(_integration_available(), "Requires VOYAGE_API_KEY and DATABASE_URL")
@@ -202,7 +191,7 @@ class HybridSearchQualityTest(unittest.TestCase):
         )
 
     def test_unrelated_queries_score_below_confidence_threshold(self) -> None:
-        threshold = HYBRID_CONFIDENCE_THRESHOLD
+        threshold = CONFIDENCE_THRESHOLD
         for query in UNRELATED_QUERIES:
             with self.subTest(query=query):
                 _, score = self._hybrid_score_for(query)
@@ -256,19 +245,6 @@ class InferCategoryRemovalTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
-def _read_env(key: str) -> str | None:
-    from pathlib import Path
-
-    env = Path(".env")
-    if not env.exists():
-        return None
-    for line in env.read_text().splitlines():
-        if line.startswith(key + "="):
-            v = line[len(key) + 1 :]
-            return v if v else None
-    return None
-
-
 def _voyage_key() -> str | None:
     import os
 
@@ -296,11 +272,12 @@ def _anthropic_key() -> str | None:
 
 def _make_postgres_repo(enable_reranking: bool = False, enable_query_rewriting: bool = False):
     from backend.app.data import KNOWLEDGE_BASE, ORDERS
+    from backend.app.database import PostgresDatabase
     from backend.app.repository import InMemoryRepository, PostgresRepository
 
     fallback = InMemoryRepository(orders=ORDERS, knowledge_documents=KNOWLEDGE_BASE)
     return PostgresRepository(
-        database_url=_db_url(),
+        database=PostgresDatabase(_db_url()),
         fallback=fallback,
         voyage_api_key=_voyage_key(),
         enable_reranking=enable_reranking,
@@ -324,14 +301,6 @@ class EmbeddingQualityTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls._key = _voyage_key()
 
-    def _cosine(self, a: list[float], b: list[float]) -> float:
-        import math
-
-        dot = sum(x * y for x, y in zip(a, b))
-        na = math.sqrt(sum(x * x for x in a))
-        nb = math.sqrt(sum(x * x for x in b))
-        return dot / (na * nb) if na and nb else 0.0
-
     def test_semantically_similar_pairs_score_above_floor(self) -> None:
         from backend.app.data_loader import embed_queries
 
@@ -346,7 +315,7 @@ class EmbeddingQualityTest(unittest.TestCase):
         for a, b in pairs:
             with self.subTest(pair=(a, b)):
                 vecs = embed_queries([a, b], api_key=self._key)
-                sim = self._cosine(vecs[0], vecs[1])
+                sim = cosine_similarity(vecs[0], vecs[1])
                 self.assertGreaterEqual(
                     sim,
                     FLOOR,
@@ -363,7 +332,7 @@ class EmbeddingQualityTest(unittest.TestCase):
         for a, b in pairs:
             with self.subTest(pair=(a, b)):
                 vecs = embed_queries([a, b], api_key=self._key)
-                sim = self._cosine(vecs[0], vecs[1])
+                sim = cosine_similarity(vecs[0], vecs[1])
                 self.assertLessEqual(
                     sim,
                     0.75,
@@ -441,7 +410,7 @@ class FalsePositiveRetrievalTest(unittest.TestCase):
     direct Postgres SQL to avoid per-test API calls.
     """
 
-    CONFIDENCE_THRESHOLD = HYBRID_CONFIDENCE_THRESHOLD
+    CONFIDENCE_THRESHOLD = CONFIDENCE_THRESHOLD
     _embeddings: dict[str, list[float]] = {}
     _db_url: str = ""
 

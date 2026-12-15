@@ -75,7 +75,7 @@ def render_dashboard() -> str:
     rows_html = ""
     for r in results:
         mode = r["mode"]
-        cells = f"<td class='mode-name'>{MODE_LABELS.get(mode, mode)}</td>"
+        cells = f"<td class='mode-name'>{_esc(MODE_LABELS.get(mode, mode))}</td>"
         for key, _, higher in metrics:
             val = r.get(key, 0.0)
             cls = _colour(val, all_vals[key], higher)
@@ -90,7 +90,7 @@ def render_dashboard() -> str:
     summary_table = f"""
     <section>
       <h2>Retrieval Mode Comparison</h2>
-      <p class="meta">{results[0].get("n_queries", "?")} queries &nbsp;·&nbsp; {results[0].get("n_answerable", "?")} answerable</p>
+      <p class="meta">{_esc(results[0].get("n_queries", "?"))} queries &nbsp;·&nbsp; {_esc(results[0].get("n_answerable", "?"))} answerable</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Mode</th>{header_cells}<th>Est. Cost (USD)</th></tr></thead>
@@ -116,7 +116,7 @@ def render_dashboard() -> str:
             pq_rows += f"""
               <tr class="{hit_class}">
                 <td class="query-text">{_esc(q["query"])}</td>
-                <td><span class="cat-badge cat-{cat}">{cat}</span></td>
+                <td><span class="cat-badge cat-{_esc(cat)}">{_esc(cat)}</span></td>
                 <td>{p3:.2f}</td>
                 <td>{r3:.2f}</td>
                 <td class="small">{_esc(expected)}</td>
@@ -125,7 +125,7 @@ def render_dashboard() -> str:
             """
         drill_html = f"""
         <section>
-          <h2>Per-query Drill-down — {MODE_LABELS.get(best_result["mode"], best_result["mode"])}</h2>
+          <h2>Per-query Drill-down — {_esc(MODE_LABELS.get(best_result["mode"], best_result["mode"]))}</h2>
           <div class="table-wrap">
             <table>
               <thead>

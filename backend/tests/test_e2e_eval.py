@@ -136,7 +136,8 @@ def test_langfuse_v3_uses_create_score():
 
 
 def test_workflow_runs_e2e_before_strict_regression():
-    workflow = Path(".github/workflows/eval.yml").read_text()
+    repo_root = Path(__file__).resolve().parents[2]
+    workflow = (repo_root / ".github/workflows/eval.yml").read_text()
     assert workflow.index("--e2e-eval") < workflow.index("check_regression --strict")
 
 

@@ -22,6 +22,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from backend.app.vectors import cosine_similarity
+
 EVAL_DIR = Path(__file__).parent
 QUERIES_PATH = EVAL_DIR / "queries.json"
 RESULTS_DIR = EVAL_DIR / "results"
@@ -235,18 +237,12 @@ def _context_relevance(
     if query_embedding is None or not retrieved:
         return None
 
-    def cosine(a: list[float], b: list[float]) -> float:
-        dot = sum(x * y for x, y in zip(a, b))
-        na = math.sqrt(sum(x * x for x in a))
-        nb = math.sqrt(sum(x * x for x in b))
-        return dot / (na * nb) if na and nb else 0.0
-
     scores = []
     for r in retrieved:
         key = r.get("content", "")[:80]
         emb = chunk_embeddings.get(key)
         if emb:
-            scores.append(cosine(query_embedding, emb))
+            scores.append(cosine_similarity(query_embedding, emb))
     return sum(scores) / len(scores) if scores else 0.0
 
 
@@ -501,10 +497,7 @@ def compute_context_relevance(query: str, chunk_text: str, api_key: str) -> floa
 
         q_vec = embed_queries([query], api_key=api_key)[0]
         c_vec = embed_texts([chunk_text], api_key=api_key)[0]
-        dot = sum(x * y for x, y in zip(q_vec, c_vec))
-        na = math.sqrt(sum(x * x for x in q_vec))
-        nb = math.sqrt(sum(x * x for x in c_vec))
-        return dot / (na * nb) if na and nb else 0.0
+        return cosine_similarity(q_vec, c_vec)
     except Exception:
         return None
 
@@ -603,6 +596,7 @@ def evaluate_mode(
     use_llm_judge: bool = False,
 ) -> dict[str, Any]:
     from backend.app.data import KNOWLEDGE_BASE, ORDERS
+    from backend.app.database import PostgresDatabase
     from backend.app.repository import InMemoryRepository, PostgresRepository
 
     fallback = InMemoryRepository(orders=ORDERS, knowledge_documents=KNOWLEDGE_BASE)
@@ -611,10 +605,12 @@ def evaluate_mode(
     if mode == "keyword":
         repo = fallback
     elif mode == "fulltext":
-        repo = PostgresRepository(database_url=database_url, fallback=fallback, voyage_api_key=None)
+        repo = PostgresRepository(
+            database=PostgresDatabase(database_url), fallback=fallback, voyage_api_key=None
+        )
     elif mode == "hybrid":
         repo = PostgresRepository(
-            database_url=database_url,
+            database=PostgresDatabase(database_url),
             fallback=fallback,
             voyage_api_key=voyage_api_key,
             candidate_depth=RETRIEVAL_CANDIDATE_DEPTH,
@@ -622,7 +618,7 @@ def evaluate_mode(
         )
     elif mode == "rrf":
         repo = PostgresRepository(
-            database_url=database_url,
+            database=PostgresDatabase(database_url),
             fallback=fallback,
             voyage_api_key=voyage_api_key,
             retrieval_mode="rrf",
@@ -633,7 +629,7 @@ def evaluate_mode(
         uses_rerank = True
         candidate_depth = 3 if mode == "hybrid+rerank" else RETRIEVAL_CANDIDATE_DEPTH
         repo = PostgresRepository(
-            database_url=database_url,
+            database=PostgresDatabase(database_url),
             fallback=fallback,
             voyage_api_key=voyage_api_key,
             enable_reranking=True,
@@ -846,6 +842,7 @@ def chunking_audit(
     """5b: compare fixed-size vs semantic chunking on the eval query set."""
     from backend.app.data import KNOWLEDGE_BASE, ORDERS
     from backend.app.data_loader import import_knowledge_to_postgres
+    from backend.app.database import PostgresDatabase
     from backend.app.repository import InMemoryRepository, PostgresRepository
 
     queries = load_queries()
@@ -865,7 +862,7 @@ def chunking_audit(
         )
 
         repo = PostgresRepository(
-            database_url=database_url,
+            database=PostgresDatabase(database_url),
             fallback=InMemoryRepository(orders=ORDERS, knowledge_documents=KNOWLEDGE_BASE),
             voyage_api_key=voyage_api_key,
         )
@@ -1621,12 +1618,12 @@ def main() -> None:
 
     import os
 
-    from dotenv import dotenv_values
+    from backend.app.config import load_env_file
 
-    env = dotenv_values(".env")
-    database_url = os.getenv("DATABASE_URL") or env.get("DATABASE_URL")
-    voyage_api_key = os.getenv("VOYAGE_API_KEY") or env.get("VOYAGE_API_KEY")
-    anthropic_api_key = os.getenv("ANTHROPIC_API_KEY") or env.get("ANTHROPIC_API_KEY")
+    load_env_file()
+    database_url = os.getenv("DATABASE_URL")
+    voyage_api_key = os.getenv("VOYAGE_API_KEY")
+    anthropic_api_key = os.getenv("ANTHROPIC_API_KEY")
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 

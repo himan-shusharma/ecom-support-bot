@@ -6,6 +6,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .vectors import cosine_similarity, to_pgvector
+
 
 @dataclass
 class NormalizedOrder:
@@ -310,14 +312,6 @@ def _chunk_fixed(
     return chunks
 
 
-def _split_sentences(text: str) -> list[str]:
-    """Split text into sentences on '. ', '? ', '! ' boundaries."""
-    import re
-
-    parts = re.split(r"(?<=[.?!])\s+", text.strip())
-    return [p.strip() for p in parts if p.strip()]
-
-
 def _chunk_semantic(documents: list[KnowledgeDocument]) -> list[KnowledgeChunk]:
     """Each paragraph becomes its own chunk, preserving natural topic boundaries.
 
@@ -363,21 +357,11 @@ def deduplicate_chunks(
     if not chunks:
         return chunks, embeddings, 0
 
-    import math
-
-    def cosine(a: list[float], b: list[float]) -> float:
-        dot = sum(x * y for x, y in zip(a, b))
-        norm_a = math.sqrt(sum(x * x for x in a))
-        norm_b = math.sqrt(sum(x * x for x in b))
-        if norm_a == 0 or norm_b == 0:
-            return 0.0
-        return dot / (norm_a * norm_b)
-
     kept_indices: list[int] = []
     for i, emb in enumerate(embeddings):
         is_dup = False
         for j in kept_indices:
-            if cosine(emb, embeddings[j]) >= threshold:
+            if cosine_similarity(emb, embeddings[j]) >= threshold:
                 is_dup = True
                 break
         if not is_dup:
@@ -494,7 +478,7 @@ def import_knowledge_to_postgres(
                 for local_idx, chunk in enumerate(doc_chunks):
                     global_idx = chunk_index_map[(chunk.document_id, local_idx)]
                     if embeddings is not None:
-                        embedding_str = "[" + ",".join(str(v) for v in embeddings[global_idx]) + "]"
+                        embedding_str = to_pgvector(embeddings[global_idx])
                         cur.execute(
                             chunk_query,
                             (

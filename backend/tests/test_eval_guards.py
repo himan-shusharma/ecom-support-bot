@@ -161,9 +161,9 @@ def test_hybrid_search_marks_degraded_results_instead_of_silent_fallback(monkeyp
     from backend.app.repository import InMemoryRepository, PostgresRepository
 
     fallback = InMemoryRepository(orders={}, knowledge_documents=[])
-    repo = PostgresRepository(
-        database_url="postgresql://unused", fallback=fallback, voyage_api_key="fake"
-    )
+    from backend.tests.fakes import FakeDatabase
+
+    repo = PostgresRepository(database=FakeDatabase(), fallback=fallback, voyage_api_key="fake")
 
     def raise_embed_query(text, api_key):
         raise RuntimeError("rate limited")

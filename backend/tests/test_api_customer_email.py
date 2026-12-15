@@ -110,7 +110,7 @@ class StreamEndpointCustomerEmailTests(unittest.TestCase):
             return events
 
     def test_stream_accepts_customer_email_field(self) -> None:
-        async def _fake_stream(session_id, message, **kwargs):
+        def _fake_stream(session_id, message, **kwargs):
             yield 'event: token\ndata: {"text": "Hi!"}\n\n'
             yield 'event: done\ndata: {"session_id": "' + session_id + '", "tool_count": 0}\n\n'
 
@@ -129,7 +129,7 @@ class StreamEndpointCustomerEmailTests(unittest.TestCase):
         """The customer_email from the request body reaches handle_message_stream."""
         received_kwargs: dict = {}
 
-        async def _capture_stream(session_id, message, **kwargs):
+        def _capture_stream(session_id, message, **kwargs):
             received_kwargs.update(kwargs)
             yield 'event: done\ndata: {"session_id": "' + session_id + '", "tool_count": 0}\n\n'
 

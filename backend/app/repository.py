@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 from functools import lru_cache
@@ -7,8 +8,42 @@ from typing import Any, Protocol
 
 from .config import get_settings
 from .data import KNOWLEDGE_BASE, ORDERS
+from .database import Database, get_database
+from .relevance import attach, clamp01, from_keyword, from_rrf, from_ts_rank
+from .vectors import to_pgvector
 
-HYBRID_CONFIDENCE_THRESHOLD = 0.30
+_STOP_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "can",
+        "do",
+        "does",
+        "for",
+        "have",
+        "how",
+        "i",
+        "is",
+        "it",
+        "my",
+        "of",
+        "or",
+        "the",
+        "to",
+        "what",
+        "when",
+        "where",
+        "why",
+        "you",
+    }
+)
+
+
+def query_terms(text: str) -> set[str]:
+    """Meaningful terms of a query, with stop words removed."""
+    return {token for token in re.findall(r"[a-z0-9]+", text.lower()) if token not in _STOP_WORDS}
 
 
 class Repository(Protocol):
@@ -23,56 +58,31 @@ class InMemoryRepository:
     knowledge_documents: list[dict[str, Any]]
 
     def get_order(self, order_id: str) -> dict[str, Any] | None:
-        return self.orders.get(order_id)
+        order = self.orders.get(order_id)
+        return dict(order) if order else None
 
     def search_knowledge(self, query: str, k: int | None = None) -> list[dict[str, Any]]:
-        import re
-
-        stop_words = {
-            "a",
-            "an",
-            "and",
-            "are",
-            "can",
-            "do",
-            "does",
-            "for",
-            "have",
-            "how",
-            "i",
-            "is",
-            "it",
-            "my",
-            "of",
-            "or",
-            "the",
-            "to",
-            "what",
-            "when",
-            "where",
-            "why",
-            "you",
-        }
-        query_words = {
-            token for token in re.findall(r"[a-z0-9]+", query.lower()) if token not in stop_words
-        }
+        terms = query_terms(query)
         ranked = []
         for doc in self.knowledge_documents:
-            haystack_tokens = set(
-                re.findall(r"[a-z0-9]+", f"{doc['title']} {doc['content']}".lower())
-            )
-            score = sum(1 for word in query_words if word in haystack_tokens)
-            if score:
+            haystack = query_terms(f"{doc['title']} {doc['content']}")
+            matched = len(terms & haystack)
+            if matched:
                 ranked.append(
                     {
                         "id": doc["id"],
                         "title": doc["title"],
                         "category": doc["category"],
-                        "score": score,
+                        "score": matched,
                         "content": doc["content"],
                     }
                 )
-        return sorted(ranked, key=lambda item: item["score"], reverse=True)[: k or 3]
+        ranked.sort(key=lambda item: -item["score"])  # stable: document order breaks ties
+        calibrated = attach(
+            ranked[: k or 3],
+            lambda item: from_keyword(item["score"], len(terms)),
+        )
+        return calibrated
 
 
 def rewrite_query(query: str, api_key: str) -> str:
@@ -105,7 +115,7 @@ def rewrite_query(query: str, api_key: str) -> str:
 class PostgresRepository:
     def __init__(
         self,
-        database_url: str,
+        database: Database,
         fallback: InMemoryRepository,
         voyage_api_key: str | None = None,
         enable_reranking: bool = False,
@@ -116,7 +126,7 @@ class PostgresRepository:
         retrieval_mode: str = "weighted",
         rrf_k: int = 60,
     ) -> None:
-        self.database_url = database_url
+        self.database = database
         self.fallback = fallback
         self.voyage_api_key = voyage_api_key
         self.enable_reranking = enable_reranking
@@ -144,7 +154,7 @@ class PostgresRepository:
             where order_id = %s
         """
         try:
-            with psycopg.connect(self.database_url) as conn:
+            with self.database.connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(query, (order_id,))
                     row = cur.fetchone()
@@ -200,7 +210,7 @@ class PostgresRepository:
             order by score desc, kd.id asc limit %(limit)s
         """
         try:
-            with psycopg.connect(self.database_url) as conn:
+            with self.database.connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(sql, {"q": query_text, "limit": k})
                     rows = cur.fetchall()
@@ -236,7 +246,6 @@ class PostgresRepository:
 
     def _dense_search(self, query_text: str, k: int = 20) -> list[dict[str, Any]]:
         """Run pgvector search as an independent ranked list."""
-        import psycopg
 
         started = time.monotonic()
 
@@ -244,7 +253,7 @@ class PostgresRepository:
 
         try:
             embedding = embed_query(query_text, api_key=self.voyage_api_key)
-            emb = "[" + ",".join(str(v) for v in embedding) + "]"
+            emb = to_pgvector(embedding)
             sql = """
                 select kd.id, kd.title, kd.category, kc.chunk_text,
                        (1 - (kc.embedding <=> %(emb)s::vector)) as score
@@ -252,7 +261,7 @@ class PostgresRepository:
                 where kc.embedding is not null
                 order by score desc, kd.id asc limit %(limit)s
             """
-            with psycopg.connect(self.database_url) as conn:
+            with self.database.connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(sql, {"emb": emb, "limit": k})
                     rows = cur.fetchall()
@@ -290,6 +299,10 @@ class PostgresRepository:
         sparse = self._sparse_search(query_text, k=k)
         dense = self._dense_search(query_text, k=k)
         fused = self._rrf_fuse(sparse, dense, k=self.rrf_k)
+        fused = attach(
+            fused,
+            lambda item: from_rrf(item.get("fused_score", item.get("score", 0.0)), k=self.rrf_k),
+        )
         if self.tracer:
             self.tracer.observe(
                 "fusion",
@@ -359,7 +372,7 @@ class PostgresRepository:
             limit %(limit)s
         """
         try:
-            with psycopg.connect(self.database_url) as conn:
+            with self.database.connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(sql, {"q": query_text, "limit": max(k * 2, 6)})
                     rows = cur.fetchall()
@@ -367,7 +380,7 @@ class PostgresRepository:
             return self.fallback.search_knowledge(query_text, k=k)
         if not rows:
             return []
-        return [
+        results = [
             {
                 "id": row[0],
                 "title": row[1],
@@ -377,6 +390,7 @@ class PostgresRepository:
             }
             for row in rows
         ][:k]
+        return attach(results, lambda item: from_ts_rank(item["score"]))
 
     def _hybrid_search(self, query_text: str, k: int = 3) -> list[dict[str, Any]]:
         import logging
@@ -398,7 +412,7 @@ class PostgresRepository:
                 r["degraded"] = "embed_query_failed"
             return results
 
-        embedding_str = "[" + ",".join(str(v) for v in query_embedding) + "]"
+        embedding_str = to_pgvector(query_embedding)
 
         # Hybrid: 30% full-text rank + 70% cosine similarity
         sql = """
@@ -418,7 +432,7 @@ class PostgresRepository:
             limit %(limit)s
         """
         try:
-            with psycopg.connect(self.database_url) as conn:
+            with self.database.connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         sql, {"q": query_text, "emb": embedding_str, "limit": max(k * 2, 6)}
@@ -437,7 +451,7 @@ class PostgresRepository:
             for r in results:
                 r["degraded"] = "hybrid_no_rows"
             return results
-        return [
+        results = [
             {
                 "id": row[0],
                 "title": row[1],
@@ -447,6 +461,7 @@ class PostgresRepository:
             }
             for row in rows
         ][:k]
+        return attach(results, lambda item: clamp01(item["score"]))
 
     def _rerank(
         self, query_text: str, results: list[dict[str, Any]], k: int = 3
@@ -462,6 +477,7 @@ class PostgresRepository:
             for item in reranked.results:
                 r = dict(results[item.index])
                 r["score"] = float(item.relevance_score)
+                r["relevance"] = round(clamp01(item.relevance_score), 4)
                 r["reranked"] = True
                 reranked_results.append(r)
             if self.tracer:
@@ -500,9 +516,10 @@ def get_repository() -> Repository:
     settings = get_settings()
     fallback = InMemoryRepository(orders=ORDERS, knowledge_documents=KNOWLEDGE_BASE)
 
-    if settings.data_backend == "postgres" and settings.database_url:
+    database = get_database()
+    if settings.data_backend == "postgres" and database is not None:
         return PostgresRepository(
-            database_url=settings.database_url,
+            database=database,
             fallback=fallback,
             voyage_api_key=settings.voyage_api_key,
             enable_reranking=settings.enable_reranking,

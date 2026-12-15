@@ -223,14 +223,7 @@ class SSEStreamingTests(unittest.TestCase):
         )
 
     def _collect(self, gen):
-        results = []
-
-        async def _run():
-            async for chunk in gen:
-                results.append(chunk)
-
-        asyncio.run(_run())
-        return results
+        return list(gen)
 
     def _parse_events(self, chunks):
         events = []
@@ -413,22 +406,21 @@ class FactExtractionBackgroundTaskTests(unittest.TestCase):
 
         SESSION_MEMORY.clear()
 
-    def test_run_fact_extraction_reads_session_memory_and_calls_extractor(self) -> None:
+    def test_run_fact_extraction_reads_conversation_store_and_calls_extractor(self) -> None:
         from unittest.mock import patch
 
-        from backend.app.agent import SESSION_MEMORY
         from backend.app.main import run_fact_extraction
+        from backend.app.stores import get_conversation_store
 
-        # Populate SESSION_MEMORY with a conversation mentioning a preference
-        SESSION_MEMORY["fe-test"] = [
-            {"role": "user", "content": "I always use express shipping."},
-            {
-                "role": "assistant",
-                "content": "Noted! I'll remember your preference for express shipping.",
-            },
-            {"role": "user", "content": "Can you check my order?"},
-            {"role": "assistant", "content": "Sure, what is your order ID?"},
-        ]
+        # Populate the durable conversation store with a preference conversation
+        store = get_conversation_store()
+        for role, content in [
+            ("user", "I always use express shipping."),
+            ("assistant", "Noted! I'll remember your preference for express shipping."),
+            ("user", "Can you check my order?"),
+            ("assistant", "Sure, what is your order ID?"),
+        ]:
+            store.save_turn("fe-test", role, content)
 
         captured_convos = []
 

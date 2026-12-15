@@ -747,7 +747,9 @@ function appendSourceChips(sources) {
   for (const s of sources) {
     const chip = document.createElement('span');
     chip.className = 'source-chip';
-    chip.innerHTML = `📄 ${escHtml(s.title)} <span class="chip-score">${s.score.toFixed(2)}</span>`;
+    const relevance = typeof s.relevance === 'number' ? s.relevance : s.score;
+    const badge = typeof relevance === 'number' ? relevance.toFixed(2) : '—';
+    chip.innerHTML = `📄 ${escHtml(s.title)} <span class="chip-score">${badge}</span>`;
     row.appendChild(chip);
   }
   el('messages').appendChild(row);

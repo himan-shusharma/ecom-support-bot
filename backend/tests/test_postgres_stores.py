@@ -59,42 +59,38 @@ class PostgresStoreExistenceTests(unittest.TestCase):
 
 
 class PostgresDriverTests(unittest.TestCase):
-    _DSN = "postgresql://user:pw@localhost:5432/db"
-
     def test_no_app_module_imports_psycopg2(self) -> None:
         """requirements.txt declares psycopg 3 only; psycopg2 would not be installed."""
         app_dir = Path(__file__).resolve().parent.parent / "app"
         offenders = [p.name for p in app_dir.glob("*.py") if "psycopg2" in p.read_text()]
         self.assertEqual(offenders, [], f"modules importing psycopg2: {offenders}")
 
-    def test_conversation_store_connects_with_declared_driver(self) -> None:
-        import psycopg
-
+    def test_conversation_store_uses_injected_database(self) -> None:
         from backend.app.conversation_store import PostgresConversationStore
+        from backend.tests.fakes import FakeDatabase
 
-        with patch.object(psycopg, "connect", return_value=MagicMock()) as connect:
-            PostgresConversationStore(self._DSN)
-        connect.assert_called_once()
+        database = FakeDatabase()
+        store = PostgresConversationStore(database)
+        store.load_turns("sess-1")
+        self.assertEqual(database.calls, 1)
 
-    def test_customer_store_connects_with_declared_driver(self) -> None:
-        import psycopg
-
+    def test_customer_store_uses_injected_database(self) -> None:
         from backend.app.customer_store import PostgresCustomerStore
+        from backend.tests.fakes import FakeDatabase
 
-        with patch.object(psycopg, "connect", return_value=MagicMock()) as connect:
-            PostgresCustomerStore(self._DSN)
-        connect.assert_called_once()
+        database = FakeDatabase()
+        store = PostgresCustomerStore(database)
+        store.get_customer("c1")
+        self.assertEqual(database.calls, 1)
 
     def test_conversation_store_save_turn_executes_insert(self) -> None:
-        import psycopg
-
         from backend.app.conversation_store import PostgresConversationStore
+        from backend.tests.fakes import FakeDatabase
 
         conn = MagicMock()
         cur = conn.cursor.return_value.__enter__.return_value
-        with patch.object(psycopg, "connect", return_value=conn):
-            store = PostgresConversationStore(self._DSN)
-            store.save_turn("sess-1", "user", "hello")
+        store = PostgresConversationStore(FakeDatabase(conn))
+        store.save_turn("sess-1", "user", "hello")
 
         sql, params = cur.execute.call_args[0]
         self.assertIn("INSERT INTO conversation_turns", sql)
@@ -102,18 +98,17 @@ class PostgresDriverTests(unittest.TestCase):
 
     def test_customer_store_upsert_uses_dict_rows(self) -> None:
         """Row access is by column name, so the cursor must be opened with a dict row factory."""
-        import psycopg
         from psycopg.rows import dict_row
 
         from backend.app.customer_store import PostgresCustomerStore
+        from backend.tests.fakes import FakeDatabase
 
         conn = MagicMock()
         cur = conn.cursor.return_value.__enter__.return_value
         cur.fetchone.return_value = {"customer_id": "c1", "email": "a@b.com", "name": "Alice"}
 
-        with patch.object(psycopg, "connect", return_value=conn):
-            store = PostgresCustomerStore(self._DSN)
-            result = store.upsert_customer("a@b.com", "Alice")
+        store = PostgresCustomerStore(FakeDatabase(conn))
+        result = store.upsert_customer("a@b.com", "Alice")
 
         self.assertEqual(conn.cursor.call_args.kwargs.get("row_factory"), dict_row)
         self.assertEqual(result["email"], "a@b.com")
