@@ -25,6 +25,7 @@ from .repository import (
     get_repository,
 )
 from .stores import get_customer_store
+from .tickets import get_ticket_sink
 from .tracing import begin_trace, finish_trace, timed_fields
 
 SESSION_MEMORY: dict[str, list[dict[str, Any]]] = {}
@@ -250,12 +251,8 @@ def request_refund(order_id: str, reason: str) -> dict[str, Any]:
 
 
 def create_ticket(subject: str, description: str, order_id: str | None = None) -> dict[str, Any]:
-    suffix = order_id or "GEN"
-    return {
-        "ticket_id": f"TCK-{suffix}",
-        "subject": subject,
-        "message": "Support ticket created for human follow-up.",
-    }
+    ticket = get_ticket_sink().create(subject=subject, description=description, order_id=order_id)
+    return ticket.as_tool_result()
 
 
 def search_knowledge_base(query: str, repo=None) -> list[dict[str, Any]]:

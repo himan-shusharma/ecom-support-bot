@@ -11,8 +11,9 @@ import json
 import re
 from typing import Any
 
+from .customer_store import MEMORY_CONFIDENCE_THRESHOLD as _CONFIDENCE_THRESHOLD
+
 _MIN_TURNS = 3
-_CONFIDENCE_THRESHOLD = 0.7
 
 _FACT_TYPES = ("order_preference", "issue_history", "product_interest", "communication_style")
 _MAX_FACTS = 3

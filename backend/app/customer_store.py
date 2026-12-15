@@ -12,7 +12,7 @@ from typing import Any, Protocol
 
 from .database import Database
 
-_CONFIDENCE_THRESHOLD = 0.7
+MEMORY_CONFIDENCE_THRESHOLD = 0.7
 _MAX_LINKED_ORDERS = 5
 _TTL_DAYS = 90
 
@@ -91,7 +91,7 @@ class InMemoryCustomerStore:
         confidence: float,
         source_session_id: str,
     ) -> None:
-        if confidence < _CONFIDENCE_THRESHOLD:
+        if confidence < MEMORY_CONFIDENCE_THRESHOLD:
             return
         bucket = self._facts.setdefault(customer_id, {})
         existing = bucket.get(fact_type)
@@ -194,7 +194,7 @@ class PostgresCustomerStore:
         confidence: float,
         source_session_id: str,
     ) -> None:
-        if confidence < _CONFIDENCE_THRESHOLD:
+        if confidence < MEMORY_CONFIDENCE_THRESHOLD:
             return
         expires_at = _now() + timedelta(days=_TTL_DAYS)
         with self._database.connection() as conn:

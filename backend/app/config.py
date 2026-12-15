@@ -19,7 +19,6 @@ class Settings:
 
     data_backend: str = "memory"
     database_url: str | None = None
-    olist_dataset_dir: str | None = None
     voyage_api_key: str | None = None
     anthropic_api_key: str | None = None
     enable_reranking: bool = False
@@ -35,6 +34,7 @@ class Settings:
     rate_limit_requests: int = 60
     rate_limit_window_seconds: int = 60
     eval_enabled: bool = True
+    ticket_log_path: str | None = None
 
     def __post_init__(self) -> None:
         if self.data_backend not in _DATA_BACKENDS:
@@ -84,7 +84,6 @@ class Settings:
         return cls(
             data_backend=value("SUPPORTBOT_DATA_BACKEND", "memory").lower(),
             database_url=optional("DATABASE_URL"),
-            olist_dataset_dir=optional("OLIST_DATASET_DIR"),
             voyage_api_key=optional("VOYAGE_API_KEY"),
             anthropic_api_key=optional("ANTHROPIC_API_KEY"),
             enable_reranking=flag("SUPPORTBOT_ENABLE_RERANKING", False),
@@ -102,6 +101,7 @@ class Settings:
             rate_limit_requests=integer("SUPPORTBOT_RATE_LIMIT_REQUESTS", 60),
             rate_limit_window_seconds=integer("SUPPORTBOT_RATE_LIMIT_WINDOW_SECONDS", 60),
             eval_enabled=flag("SUPPORTBOT_EVAL_ENABLED", True),
+            ticket_log_path=optional("SUPPORTBOT_TICKET_LOG"),
         )
 
 
