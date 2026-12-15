@@ -418,14 +418,14 @@ def handle_message(
 # ---------------------------------------------------------------------------
 
 
-async def _handle_message_stream_impl(
+def _handle_message_stream_impl(
     session_id: str,
     message: str,
     customer_email: str | None = None,
     conv_store: ConversationStore | None = None,
     customer_store: CustomerStore | None = None,
 ):
-    """Async generator yielding SSE-formatted events.
+    """Generator yielding SSE-formatted events.
 
     Shares history, customer context, tool execution, persistence, and limits
     with the synchronous path; only the token delivery differs.
@@ -579,7 +579,7 @@ async def _handle_message_stream_impl(
         )
 
 
-async def handle_message_stream(
+def handle_message_stream(
     session_id: str,
     message: str,
     customer_email: str | None = None,
@@ -588,10 +588,9 @@ async def handle_message_stream(
 ):
     """Stream a chat request and always close its tracing context."""
     try:
-        async for event in _handle_message_stream_impl(
+        yield from _handle_message_stream_impl(
             session_id, message, customer_email, conv_store, customer_store
-        ):
-            yield event
+        )
     finally:
         finish_trace(session_id)
 

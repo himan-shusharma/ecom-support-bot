@@ -1,51 +1,133 @@
 from __future__ import annotations
 
-from fastapi import BackgroundTasks, FastAPI
+import logging
+import uuid
+from typing import Annotated, Literal
+
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, StreamingResponse
-from pydantic import BaseModel
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
 from .agent import SESSION_MEMORY, handle_compare, handle_message, handle_message_stream
-from .config import load_env_file
+from .config import get_settings, load_env_file
+from .database import get_database
 from .eval_dashboard import render_dashboard
+from .rate_limit import SlidingWindowLimiter
 
 load_env_file()  # entrypoint only; configuration never reads .env on its own
+
+_LOG = logging.getLogger(__name__)
+_SETTINGS = get_settings()
 
 app = FastAPI(title="SupportBot API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_SETTINGS.allowed_origins,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
+_limiter = SlidingWindowLimiter(
+    limit=_SETTINGS.rate_limit_requests,
+    window_seconds=_SETTINGS.rate_limit_window_seconds,
+)
+
+_SESSION_ID = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
+_MESSAGE = Field(min_length=1, max_length=8000)
+_EMAIL = Field(
+    default=None,
+    max_length=254,
+    pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
 )
 
 
 class ChatRequest(BaseModel):
-    session_id: str
-    message: str
-    mode: str = "phase3"
-    customer_email: str | None = None
+    session_id: str = _SESSION_ID
+    message: str = _MESSAGE
+    mode: Literal["phase1", "phase2", "phase3", "phase4"] = "phase3"
+    customer_email: str | None = _EMAIL
 
 
 class CompareRequest(BaseModel):
-    message: str
+    message: str = _MESSAGE
 
 
 class StreamRequest(BaseModel):
-    session_id: str
-    message: str
-    customer_email: str | None = None
+    session_id: str = _SESSION_ID
+    message: str = _MESSAGE
+    customer_email: str | None = _EMAIL
+
+
+def require_api_key(authorization: Annotated[str | None, Header()] = None) -> None:
+    """Shared-secret boundary. A gateway or identity provider owns real auth."""
+    expected = get_settings().api_key
+    if not expected:
+        return
+    if authorization != f"Bearer {expected}":
+        raise HTTPException(status_code=401, detail="unauthorized")
+
+
+def enforce_rate_limit(request: Request) -> None:
+    client = request.client.host if request.client else "unknown"
+    if not _limiter.allow(client):
+        raise HTTPException(status_code=429, detail="too many requests")
+
+
+Protected = [Depends(require_api_key), Depends(enforce_rate_limit)]
+
+
+@app.middleware("http")
+async def correlation_id(request: Request, call_next):
+    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
+    request.state.request_id = request_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    return response
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:
+    request_id = getattr(request.state, "request_id", uuid.uuid4().hex[:12])
+    _LOG.exception("unhandled error", extra={"request_id": request_id})
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": {
+                "code": "internal_error",
+                "message": "Something went wrong handling this request. Please retry.",
+                "request_id": request_id,
+            }
+        },
+    )
 
 
 @app.get("/health")
 def health() -> dict[str, str]:
+    """Liveness: the process is up. It deliberately touches no dependency."""
     return {"status": "ok"}
+
+
+@app.get("/ready")
+def ready(response: Response) -> dict[str, str]:
+    """Readiness: can this process actually serve requests?"""
+    database = get_database()
+    if database is None:
+        return {"status": "ready", "database": "not_configured"}
+    try:
+        with database.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("select 1")
+    except Exception:
+        _LOG.warning("readiness check failed", exc_info=True)
+        response.status_code = 503
+        return {"status": "unavailable", "database": "error"}
+    return {"status": "ready", "database": "ok"}
 
 
 def run_fact_extraction(session_id: str, customer_email: str) -> None:
     """Load conversation from SESSION_MEMORY, extract facts, persist to customer store."""
-    from .config import get_settings
     from .fact_extractor import extract_facts_from_conversation
     from .stores import get_customer_store
 
@@ -73,14 +155,17 @@ def run_fact_extraction(session_id: str, customer_email: str) -> None:
         )
 
 
-@app.post("/api/chat")
-async def chat(payload: ChatRequest, background_tasks: BackgroundTasks) -> dict:
+@app.post("/api/chat", dependencies=Protected)
+def chat(payload: ChatRequest, background_tasks: BackgroundTasks, request: Request) -> dict:
+    # A sync route: FastAPI runs it in a worker thread, so provider and database
+    # calls cannot block the event loop for other requests.
     result = handle_message(
         payload.session_id,
         payload.message,
         mode=payload.mode,
         customer_email=payload.customer_email,
     )
+    result["request_id"] = request.state.request_id
     if payload.customer_email:
         background_tasks.add_task(
             run_fact_extraction,
@@ -90,31 +175,37 @@ async def chat(payload: ChatRequest, background_tasks: BackgroundTasks) -> dict:
     return result
 
 
-@app.post("/api/chat/stream")
-async def chat_stream(payload: StreamRequest):
-    async def event_generator():
-        async for chunk in handle_message_stream(
+@app.post("/api/chat/stream", dependencies=Protected)
+def chat_stream(payload: StreamRequest) -> StreamingResponse:
+    # StreamingResponse iterates a sync generator in a worker thread.
+    return StreamingResponse(
+        handle_message_stream(
             payload.session_id,
             payload.message,
             customer_email=payload.customer_email,
-        ):
-            yield chunk
+        ),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
 
-
-@app.post("/api/compare")
+@app.post("/api/compare", dependencies=Protected)
 async def compare(payload: CompareRequest) -> dict:
     return await handle_compare(payload.message)
 
 
-@app.get("/eval", response_class=HTMLResponse)
+@app.get("/eval", response_class=HTMLResponse, dependencies=Protected)
 def eval_dashboard() -> str:
+    if not get_settings().eval_enabled:
+        raise HTTPException(status_code=404, detail="not found")
     return render_dashboard()
 
 
-@app.get("/eval/memory")
+@app.post("/eval/memory", dependencies=Protected)
 def eval_memory() -> dict:
+    """Run the memory evaluation. A POST because it writes a result file."""
+    if not get_settings().eval_enabled:
+        raise HTTPException(status_code=404, detail="not found")
     import json
     from pathlib import Path
 

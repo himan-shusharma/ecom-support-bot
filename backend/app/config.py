@@ -30,6 +30,11 @@ class Settings:
     langfuse_public_key: str | None = None
     langfuse_secret_key: str | None = None
     langfuse_host: str = "https://cloud.langfuse.com"
+    cors_allow_origins: str = "http://localhost:8000,http://127.0.0.1:8000"
+    api_key: str | None = None
+    rate_limit_requests: int = 60
+    rate_limit_window_seconds: int = 60
+    eval_enabled: bool = True
 
     def __post_init__(self) -> None:
         if self.data_backend not in _DATA_BACKENDS:
@@ -48,6 +53,12 @@ class Settings:
             raise ValueError("retrieval depths must be positive")
         if self.retrieval_final_depth > self.retrieval_candidate_depth:
             raise ValueError("retrieval_final_depth must not exceed retrieval_candidate_depth")
+        if self.rate_limit_requests < 1 or self.rate_limit_window_seconds < 1:
+            raise ValueError("rate limits must be positive")
+
+    @property
+    def allowed_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_allow_origins.split(",") if origin.strip()]
 
     @classmethod
     def from_env(cls, env: dict[str, str]) -> Settings:
@@ -84,6 +95,13 @@ class Settings:
             langfuse_public_key=optional("LANGFUSE_PUBLIC_KEY"),
             langfuse_secret_key=optional("LANGFUSE_SECRET_KEY"),
             langfuse_host=value("LANGFUSE_HOST", "https://cloud.langfuse.com"),
+            cors_allow_origins=value(
+                "SUPPORTBOT_CORS_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000"
+            ),
+            api_key=optional("SUPPORTBOT_API_KEY"),
+            rate_limit_requests=integer("SUPPORTBOT_RATE_LIMIT_REQUESTS", 60),
+            rate_limit_window_seconds=integer("SUPPORTBOT_RATE_LIMIT_WINDOW_SECONDS", 60),
+            eval_enabled=flag("SUPPORTBOT_EVAL_ENABLED", True),
         )
 
 

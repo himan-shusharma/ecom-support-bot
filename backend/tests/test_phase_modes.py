@@ -223,14 +223,7 @@ class SSEStreamingTests(unittest.TestCase):
         )
 
     def _collect(self, gen):
-        results = []
-
-        async def _run():
-            async for chunk in gen:
-                results.append(chunk)
-
-        asyncio.run(_run())
-        return results
+        return list(gen)
 
     def _parse_events(self, chunks):
         events = []

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import unittest
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -100,10 +99,7 @@ class AgentControlTests(unittest.TestCase):
     def test_stream_error_is_generic_and_correlated(self) -> None:
         self._patch_client(stream=RuntimeError("postgresql://user:pw@internal-host/db"))
 
-        async def collect() -> list[str]:
-            return [event async for event in handle_message_stream("session-error", "help")]
-
-        events = asyncio.run(collect())
+        events = list(handle_message_stream("session-error", "help"))
         payload = "\n".join(events)
         self.assertIn("event: error", payload)
         self.assertNotIn("internal-host", payload)
