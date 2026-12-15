@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from .database import Database
+
 
 class ConversationStore(Protocol):
     def save_turn(self, session_id: str, role: str, content: str) -> None: ...
@@ -38,33 +40,33 @@ class PostgresConversationStore:
     falling back to InMemoryConversationStore when unavailable.
     """
 
-    def __init__(self, database_url: str) -> None:
-        import psycopg
-
-        self._conn = psycopg.connect(database_url)
-        self._conn.autocommit = True
+    def __init__(self, database: Database) -> None:
+        self._database = database
 
     def save_turn(self, session_id: str, role: str, content: str) -> None:
-        with self._conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO conversation_turns (session_id, role, content) VALUES (%s, %s, %s)",
-                (session_id, role, content),
-            )
+        with self._database.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO conversation_turns (session_id, role, content) "
+                    "VALUES (%s, %s, %s)",
+                    (session_id, role, content),
+                )
 
     def load_turns(self, session_id: str, max_turns: int = 20) -> list[dict[str, Any]]:
         from psycopg.rows import dict_row
 
-        with self._conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(
-                """
-                SELECT role, content FROM (
-                    SELECT role, content, created_at
-                    FROM conversation_turns
-                    WHERE session_id = %s
-                    ORDER BY created_at DESC
-                    LIMIT %s
-                ) sub ORDER BY created_at ASC
-                """,
-                (session_id, max_turns),
-            )
-            return [{"role": row["role"], "content": row["content"]} for row in cur.fetchall()]
+        with self._database.connection() as conn:
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(
+                    """
+                    SELECT role, content FROM (
+                        SELECT role, content, created_at
+                        FROM conversation_turns
+                        WHERE session_id = %s
+                        ORDER BY created_at DESC
+                        LIMIT %s
+                    ) sub ORDER BY created_at ASC
+                    """,
+                    (session_id, max_turns),
+                )
+                return [{"role": row["role"], "content": row["content"]} for row in cur.fetchall()]

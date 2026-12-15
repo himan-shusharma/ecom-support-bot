@@ -85,8 +85,6 @@ def _integration_available() -> bool:
     )
 
 
-
-
 @unittest.skipUnless(_integration_available(), "Requires VOYAGE_API_KEY and DATABASE_URL")
 class HybridSearchQualityTest(unittest.TestCase):
     """Verifies hybrid search finds semantically relevant documents.
@@ -243,8 +241,6 @@ class InferCategoryRemovalTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Integration helpers (shared by Gaps 7-12)
 # ---------------------------------------------------------------------------
-
-
 
 
 def _voyage_key() -> str | None:

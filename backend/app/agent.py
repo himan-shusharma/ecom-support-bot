@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from .config import get_settings
-from .conversation_store import ConversationStore, InMemoryConversationStore
-from .customer_store import CustomerStore, InMemoryCustomerStore
+from .conversation_store import ConversationStore
+from .customer_store import CustomerStore
 from .data import KNOWLEDGE_BASE, ORDERS
+from .database import get_database
 from .memory_context import build_customer_context, build_system_prompt
 from .prompts import SYSTEM_PROMPT
 from .repository import (
@@ -19,12 +20,11 @@ from .repository import (
     PostgresRepository,
     get_repository,
 )
+from .stores import get_customer_store
 from .tracing import begin_trace, finish_trace, timed_fields
 
 SESSION_MEMORY: dict[str, list[dict[str, Any]]] = {}
 
-_default_conv_store: ConversationStore = InMemoryConversationStore()
-_default_customer_store: CustomerStore = InMemoryCustomerStore()
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -158,9 +158,10 @@ def _repo_for_mode(mode: str):
         return fallback
 
     if mode in ("phase2", "phase3", "phase4"):
-        if settings.data_backend == "postgres" and settings.database_url:
+        database = get_database()
+        if settings.data_backend == "postgres" and database is not None:
             return PostgresRepository(
-                database_url=settings.database_url,
+                database=database,
                 fallback=fallback,
                 voyage_api_key=settings.voyage_api_key
                 if mode != "phase2" or settings.voyage_api_key
@@ -212,7 +213,7 @@ def _handle_message_impl(
     # --- customer context ---
     # Fall back to the module-level singleton so API calls without an injected
     # store still get customer memory wiring when customer_email is provided.
-    eff_customer_store = customer_store if customer_store is not None else _default_customer_store
+    eff_customer_store = customer_store if customer_store is not None else get_customer_store()
     customer_id: str | None = None
     system_prompt_text = SYSTEM_PROMPT
     if customer_email:
@@ -361,7 +362,7 @@ async def _handle_message_stream_impl(
         messages = list(history)
 
     # --- customer context ---
-    eff_customer_store = customer_store if customer_store is not None else _default_customer_store
+    eff_customer_store = customer_store if customer_store is not None else get_customer_store()
     customer_id: str | None = None
     returning_customer = False
     system_prompt_text = SYSTEM_PROMPT

@@ -45,9 +45,9 @@ def health() -> dict[str, str]:
 
 def run_fact_extraction(session_id: str, customer_email: str) -> None:
     """Load conversation from SESSION_MEMORY, extract facts, persist to customer store."""
-    from .agent import _default_customer_store
     from .config import get_settings
     from .fact_extractor import extract_facts_from_conversation
+    from .stores import get_customer_store
 
     settings = get_settings()
     raw_messages = SESSION_MEMORY.get(session_id, [])
@@ -61,9 +61,10 @@ def run_fact_extraction(session_id: str, customer_email: str) -> None:
     facts = extract_facts_from_conversation(conversation, api_key=settings.anthropic_api_key)
     if not facts:
         return
-    customer = _default_customer_store.upsert_customer(email=customer_email, name="")
+    customer_store = get_customer_store()
+    customer = customer_store.upsert_customer(email=customer_email, name="")
     for fact in facts:
-        _default_customer_store.save_memory_fact(
+        customer_store.save_memory_fact(
             customer_id=customer["customer_id"],
             fact_type=fact["fact_type"],
             fact_text=fact["fact_text"],

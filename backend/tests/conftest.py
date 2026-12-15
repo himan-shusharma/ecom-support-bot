@@ -44,7 +44,11 @@ def pytest_runtest_setup(item) -> None:  # noqa: ANN001, ARG001
 
 def pytest_runtest_teardown(item, nextitem) -> None:  # noqa: ANN001, ARG001
     from backend.app.config import reset_settings
+    from backend.app.database import reset_database
+    from backend.app.stores import reset_stores
 
     if hasattr(signal, "SIGALRM"):
         signal.alarm(0)
+    reset_stores()
+    reset_database()
     reset_settings()

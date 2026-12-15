@@ -7,6 +7,7 @@ from typing import Any, Protocol
 
 from .config import get_settings
 from .data import KNOWLEDGE_BASE, ORDERS
+from .database import Database, get_database
 
 HYBRID_CONFIDENCE_THRESHOLD = 0.30
 
@@ -105,7 +106,7 @@ def rewrite_query(query: str, api_key: str) -> str:
 class PostgresRepository:
     def __init__(
         self,
-        database_url: str,
+        database: Database,
         fallback: InMemoryRepository,
         voyage_api_key: str | None = None,
         enable_reranking: bool = False,
@@ -116,7 +117,7 @@ class PostgresRepository:
         retrieval_mode: str = "weighted",
         rrf_k: int = 60,
     ) -> None:
-        self.database_url = database_url
+        self.database = database
         self.fallback = fallback
         self.voyage_api_key = voyage_api_key
         self.enable_reranking = enable_reranking
@@ -144,7 +145,7 @@ class PostgresRepository:
             where order_id = %s
         """
         try:
-            with psycopg.connect(self.database_url) as conn:
+            with self.database.connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(query, (order_id,))
                     row = cur.fetchone()
@@ -200,7 +201,7 @@ class PostgresRepository:
             order by score desc, kd.id asc limit %(limit)s
         """
         try:
-            with psycopg.connect(self.database_url) as conn:
+            with self.database.connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(sql, {"q": query_text, "limit": k})
                     rows = cur.fetchall()
@@ -236,7 +237,6 @@ class PostgresRepository:
 
     def _dense_search(self, query_text: str, k: int = 20) -> list[dict[str, Any]]:
         """Run pgvector search as an independent ranked list."""
-        import psycopg
 
         started = time.monotonic()
 
@@ -252,7 +252,7 @@ class PostgresRepository:
                 where kc.embedding is not null
                 order by score desc, kd.id asc limit %(limit)s
             """
-            with psycopg.connect(self.database_url) as conn:
+            with self.database.connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(sql, {"emb": emb, "limit": k})
                     rows = cur.fetchall()
@@ -359,7 +359,7 @@ class PostgresRepository:
             limit %(limit)s
         """
         try:
-            with psycopg.connect(self.database_url) as conn:
+            with self.database.connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(sql, {"q": query_text, "limit": max(k * 2, 6)})
                     rows = cur.fetchall()
@@ -418,7 +418,7 @@ class PostgresRepository:
             limit %(limit)s
         """
         try:
-            with psycopg.connect(self.database_url) as conn:
+            with self.database.connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         sql, {"q": query_text, "emb": embedding_str, "limit": max(k * 2, 6)}
@@ -500,9 +500,10 @@ def get_repository() -> Repository:
     settings = get_settings()
     fallback = InMemoryRepository(orders=ORDERS, knowledge_documents=KNOWLEDGE_BASE)
 
-    if settings.data_backend == "postgres" and settings.database_url:
+    database = get_database()
+    if settings.data_backend == "postgres" and database is not None:
         return PostgresRepository(
-            database_url=settings.database_url,
+            database=database,
             fallback=fallback,
             voyage_api_key=settings.voyage_api_key,
             enable_reranking=settings.enable_reranking,

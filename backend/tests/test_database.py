@@ -41,10 +41,15 @@ class Connector:
         return connection
 
 
-def make_pool(max_size: int = 2, acquire_timeout: float = 0.05) -> tuple[PostgresDatabase, Connector]:
+def make_pool(
+    max_size: int = 2, acquire_timeout: float = 0.05
+) -> tuple[PostgresDatabase, Connector]:
     connector = Connector()
     pool = PostgresDatabase(
-        "postgresql://unused", max_size=max_size, acquire_timeout=acquire_timeout, connector=connector
+        "postgresql://unused",
+        max_size=max_size,
+        acquire_timeout=acquire_timeout,
+        connector=connector,
     )
     return pool, connector
 
