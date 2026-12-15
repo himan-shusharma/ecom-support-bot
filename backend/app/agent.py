@@ -220,6 +220,14 @@ def _build_result(
     }
 
 
+def _error_payload(request_id: str) -> dict[str, Any]:
+    return {
+        "code": "internal_error",
+        "message": "Something went wrong handling this request. Please retry.",
+        "request_id": request_id,
+    }
+
+
 def _done_payload(result: dict[str, Any]) -> dict[str, Any]:
     return {
         "session_id": result["session_id"],
@@ -326,7 +334,9 @@ def _handle_message_impl(
     trace = begin_trace(session_id, {"mode": mode, "request": "chat"})
 
     if mode in ("phase1", "phase2") or not settings.anthropic_api_key:
-        return _handle_message_deterministic(session_id, message, mode=mode, trace=trace)
+        return _handle_message_deterministic(
+            session_id, message, mode=mode, trace=trace, conv_store=conv_store
+        )
 
     import anthropic
 
@@ -421,6 +431,7 @@ def _handle_message_stream_impl(
     customer_email: str | None = None,
     conv_store: ConversationStore | None = None,
     customer_store: CustomerStore | None = None,
+    request_id: str | None = None,
 ):
     """Generator yielding SSE-formatted events.
 
@@ -429,14 +440,20 @@ def _handle_message_stream_impl(
     """
     settings = get_settings()
     trace = begin_trace(session_id, {"mode": "phase4", "request": "chat_stream"})
-    request_id = uuid.uuid4().hex[:12]
+    request_id = request_id or uuid.uuid4().hex[:12]
 
     if not settings.anthropic_api_key:
-        result = _handle_message_deterministic(session_id, message, mode="phase3", trace=trace)
-        yield _sse("token", {"text": result["reply"]})
-        for event in result["tool_events"]:
-            yield _sse("tool_result", event)
-        yield _sse("done", {**_done_payload(result), "request_id": request_id})
+        try:
+            result = _handle_message_deterministic(
+                session_id, message, mode="phase3", trace=trace, conv_store=conv_store
+            )
+            yield _sse("token", {"text": result["reply"]})
+            for event in result["tool_events"]:
+                yield _sse("tool_result", event)
+            yield _sse("done", {**_done_payload(result), "request_id": request_id})
+        except Exception:
+            _LOG.exception("chat stream failed", extra={"request_id": request_id})
+            yield _sse("error", _error_payload(request_id))
         return
 
     import anthropic
@@ -566,14 +583,7 @@ def _handle_message_stream_impl(
             "chat stream failed",
             extra={"request_id": request_id, "session_id": session_id},
         )
-        yield _sse(
-            "error",
-            {
-                "code": "internal_error",
-                "message": "Something went wrong handling this request. Please retry.",
-                "request_id": request_id,
-            },
-        )
+        yield _sse("error", _error_payload(request_id))
 
 
 def handle_message_stream(
@@ -582,11 +592,12 @@ def handle_message_stream(
     customer_email: str | None = None,
     conv_store: ConversationStore | None = None,
     customer_store: CustomerStore | None = None,
+    request_id: str | None = None,
 ):
     """Stream a chat request and always close its tracing context."""
     try:
         yield from _handle_message_stream_impl(
-            session_id, message, customer_email, conv_store, customer_store
+            session_id, message, customer_email, conv_store, customer_store, request_id
         )
     finally:
         finish_trace(session_id)
@@ -656,20 +667,21 @@ async def handle_compare(message: str) -> dict[str, Any]:
 # Deterministic fallback — phase1 and phase2, and no-API-key path
 # ---------------------------------------------------------------------------
 
-_FALLBACK_MEMORY: dict[str, list[dict[str, str]]] = {}
-_MAX_HISTORY = 20
+
+def _history_messages(
+    session_id: str, conv_store: ConversationStore | None
+) -> list[dict[str, Any]]:
+    """The same two adapters the model path uses: injected store, else process memory."""
+    if conv_store is not None:
+        return conv_store.load_turns(session_id)
+    return list(SESSION_MEMORY.get(session_id, []))
 
 
-def _remember_fallback(session_id: str, role: str, content: str) -> None:
-    history = _FALLBACK_MEMORY.setdefault(session_id, [])
-    history.append({"role": role, "content": content})
-    _FALLBACK_MEMORY[session_id] = history[-_MAX_HISTORY:]
-
-
-def _recall_last_order_id(session_id: str) -> str | None:
-    history = _FALLBACK_MEMORY.get(session_id, [])
-    for item in reversed(history):
-        match = _extract_order_id(item["content"])
+def _recall_last_order_id(
+    session_id: str, conv_store: ConversationStore | None = None
+) -> str | None:
+    for item in reversed(_history_messages(session_id, conv_store)):
+        match = _extract_order_id(str(item.get("content", "")))
         if match:
             return match
     return None
@@ -686,13 +698,16 @@ def _extract_order_id(text: str) -> str | None:
 
 
 def _handle_message_deterministic(
-    session_id: str, message: str, mode: str = "phase1", trace=None
+    session_id: str,
+    message: str,
+    mode: str = "phase1",
+    trace=None,
+    conv_store: ConversationStore | None = None,
 ) -> dict[str, Any]:
     trace = trace or begin_trace(session_id, {"mode": mode, "request": "chat"})
-    _remember_fallback(session_id, "user", message)
     repo = _repo_for_mode(mode)
     tool_events: list[ToolEvent] = []
-    order_id = _extract_order_id(message) or _recall_last_order_id(session_id)
+    order_id = _extract_order_id(message) or _recall_last_order_id(session_id, conv_store)
     lower = message.lower()
 
     if any(p in lower for p in ["where is my order", "order status", "track my order"]):
@@ -770,7 +785,7 @@ def _handle_message_deterministic(
                 f"I created a follow-up ticket: {result['ticket_id']}."
             )
 
-    _remember_fallback(session_id, "assistant", reply)
+    _persist_turn(session_id, message, reply, conv_store)
     for event in tool_events:
         trace.observe("tool_call", {"name": event.name, "degraded": False})
     result = {

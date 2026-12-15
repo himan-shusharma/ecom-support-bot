@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -73,6 +74,17 @@ def test_api_key_boundary_when_configured() -> None:
     assert response.json()["request_id"]
 
 
+def test_chat_persists_to_the_injected_conversation_store() -> None:
+    from backend.app.conversation_store import InMemoryConversationStore
+
+    store = InMemoryConversationStore()
+    with patch("backend.app.main.get_conversation_store", return_value=store):
+        response = client.post("/api/chat", json=chat_payload)
+
+    assert response.status_code == 200
+    assert [turn["role"] for turn in store.load_turns("s1")] == ["user", "assistant"]
+
+
 def test_unhandled_error_is_generic_and_correlated() -> None:
     raising_client = TestClient(app, raise_server_exceptions=False)
     with patch(
@@ -88,6 +100,21 @@ def test_unhandled_error_is_generic_and_correlated() -> None:
     assert body["error"]["request_id"] == "req-42"
     assert "internal-host" not in response.text
     assert "user:pw" not in response.text
+
+
+def test_stream_done_carries_the_correlation_id() -> None:
+    response = client.post(
+        "/api/chat/stream",
+        json={"session_id": "s-stream", "message": "hello"},
+        headers={"x-request-id": "req-42"},
+    )
+    assert response.status_code == 200
+    done = next(
+        line
+        for line in response.text.splitlines()
+        if line.startswith("data:") and "request_id" in line
+    )
+    assert json.loads(done[len("data:") :])["request_id"] == "req-42"
 
 
 def test_memory_eval_is_post_only() -> None:
@@ -136,3 +163,35 @@ def test_limiter_keeps_its_key_map_bounded() -> None:
         clock.now = index
         limiter.allow(f"key-{index}")
     assert limiter.active_keys <= 5
+
+
+def test_limiter_evicts_the_least_recently_used_key() -> None:
+    limiter = SlidingWindowLimiter(limit=1, window_seconds=100, max_keys=2)
+    assert limiter.allow("a")
+    assert not limiter.allow("a")  # a is tracked and exhausted
+    assert limiter.allow("b")  # keys: a, b
+    assert not limiter.allow("a")  # touching a makes it the most recent
+    assert limiter.allow("c")  # evicts b, the least recently used
+    assert limiter.allow("b")  # b was evicted, so it starts fresh
+
+
+def _request(peer: str, forwarded: str | None = None):
+    request = MagicMock()
+    request.client.host = peer
+    request.headers = {"x-forwarded-for": forwarded} if forwarded else {}
+    return request
+
+
+def test_forwarded_for_is_ignored_from_an_untrusted_peer() -> None:
+    from backend.app.main import _client_key
+
+    with patch("backend.app.main.get_settings", return_value=MagicMock(trusted_proxies="")):
+        assert _client_key(_request("1.1.1.1", "9.9.9.9")) == "1.1.1.1"
+
+
+def test_forwarded_for_uses_the_rightmost_untrusted_hop() -> None:
+    from backend.app.main import _client_key
+
+    with patch("backend.app.main.get_settings", return_value=MagicMock(trusted_proxies="10.0.0.1")):
+        key = _client_key(_request("10.0.0.1", "spoofed, 203.0.113.7, 10.0.0.1"))
+    assert key == "203.0.113.7"

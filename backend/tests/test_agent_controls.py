@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -44,7 +45,6 @@ class AgentTestCase(unittest.TestCase):
 
     def setUp(self) -> None:
         SESSION_MEMORY.clear()
-        agent._FALLBACK_MEMORY.clear()
         patcher = patch(
             "backend.app.agent.get_settings",
             return_value=MagicMock(anthropic_api_key="test-key"),
@@ -52,7 +52,6 @@ class AgentTestCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(SESSION_MEMORY.clear)
-        self.addCleanup(agent._FALLBACK_MEMORY.clear)
 
     def _patch_client(self, create=None, stream=None) -> MagicMock:
         client = MagicMock()
@@ -191,7 +190,7 @@ def _event(kind: str, **fields: Any) -> MagicMock:
 
 
 class StreamPersistenceTests(AgentTestCase):
-    def test_stream_persists_the_same_turns_as_the_sync_path(self) -> None:
+    def test_stream_persists_turns_in_the_conversation_store(self) -> None:
         from backend.app.conversation_store import InMemoryConversationStore
 
         final = _response("end_turn", _text_block("Hello!"))
@@ -204,7 +203,9 @@ class StreamPersistenceTests(AgentTestCase):
         client.messages.stream.return_value = FakeStream(events, final)
         store = InMemoryConversationStore()
 
-        chunks = list(handle_message_stream("sess-persist", "Hi", conv_store=store))
+        chunks = list(
+            handle_message_stream("sess-persist", "Hi", conv_store=store, request_id="req-42")
+        )
 
         self.assertEqual(
             store.load_turns("sess-persist"),
@@ -213,8 +214,49 @@ class StreamPersistenceTests(AgentTestCase):
                 {"role": "assistant", "content": "Hello!"},
             ],
         )
-        self.assertIn("event: done", "\n".join(chunks))
         self.assertNotIn("sess-persist", SESSION_MEMORY)
+        done = next(chunk for chunk in chunks if chunk.startswith("event: done"))
+        payload = json.loads(done.split("data: ", 1)[1])
+        self.assertIn("sources", payload)
+        self.assertEqual(payload["request_id"], "req-42")
+
+    def test_stream_deterministic_failure_becomes_an_error_event(self) -> None:
+        with (
+            patch(
+                "backend.app.agent.get_settings",
+                return_value=MagicMock(anthropic_api_key=None),
+            ),
+            patch(
+                "backend.app.agent._repo_for_mode",
+                side_effect=RuntimeError("postgresql://hidden-host"),
+            ),
+        ):
+            chunks = list(handle_message_stream("sess-down", "hello"))
+
+        payload = "\n".join(chunks)
+        self.assertIn("event: error", payload)
+        self.assertNotIn("hidden-host", payload)
+
+    def test_deterministic_path_shares_the_conversation_store(self) -> None:
+        from backend.app.conversation_store import InMemoryConversationStore
+
+        store = InMemoryConversationStore()
+        with patch(
+            "backend.app.agent.get_settings", return_value=MagicMock(anthropic_api_key=None)
+        ):
+            agent._handle_message_deterministic(
+                "sess-det", "where is my order ORD-1001", mode="phase1", conv_store=store
+            )
+            agent._handle_message_deterministic(
+                "sess-det", "refund please", mode="phase1", conv_store=store
+            )
+
+        self.assertEqual(
+            [turn["role"] for turn in store.load_turns("sess-det")],
+            ["user", "assistant", "user", "assistant"],
+        )
+        # The order id is recalled from the store, not from a second memory.
+        self.assertNotIn("sess-det", SESSION_MEMORY)
 
 
 if __name__ == "__main__":

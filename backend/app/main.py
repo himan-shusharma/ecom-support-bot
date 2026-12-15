@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import logging
 import uuid
 from functools import lru_cache
@@ -75,16 +76,33 @@ def require_api_key(authorization: Annotated[str | None, Header()] = None) -> No
     expected = get_settings().api_key
     if not expected:
         return
-    if authorization != f"Bearer {expected}":
+    if not hmac.compare_digest(authorization or "", f"Bearer {expected}"):
         raise HTTPException(status_code=401, detail="unauthorized")
 
 
+def _trusted_proxies() -> set[str]:
+    raw = get_settings().trusted_proxies
+    return {item.strip() for item in raw.split(",") if item.strip()}
+
+
 def _client_key(request: Request) -> str:
-    """Prefer the forwarded client when a gateway sits in front of the service."""
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    if forwarded:
-        return forwarded
-    return request.client.host if request.client else "unknown"
+    """Identify the client without trusting a header anyone can send.
+
+    X-Forwarded-For is honoured only when the direct peer is a configured
+    trusted proxy, and then only the rightmost hop that is not itself a
+    trusted proxy is used.
+    """
+    peer = request.client.host if request.client else "unknown"
+    trusted = _trusted_proxies()
+    if peer not in trusted:
+        return peer
+    hops = [
+        hop.strip() for hop in request.headers.get("x-forwarded-for", "").split(",") if hop.strip()
+    ]
+    for hop in reversed(hops):
+        if hop not in trusted:
+            return hop
+    return peer
 
 
 def enforce_rate_limit(request: Request) -> None:
@@ -144,7 +162,7 @@ def ready(response: Response) -> dict[str, str]:
 
 
 def run_fact_extraction(session_id: str, customer_email: str) -> None:
-    """Load conversation from SESSION_MEMORY, extract facts, persist to customer store."""
+    """Load the session's turns, extract facts, persist them for the customer."""
     from .fact_extractor import extract_facts_from_conversation
     from .stores import get_customer_store
 
@@ -189,7 +207,7 @@ def chat(payload: ChatRequest, background_tasks: BackgroundTasks, request: Reque
 
 
 @app.post("/api/chat/stream", dependencies=Protected)
-def chat_stream(payload: StreamRequest) -> StreamingResponse:
+def chat_stream(payload: StreamRequest, request: Request) -> StreamingResponse:
     # StreamingResponse iterates a sync generator in a worker thread.
     return StreamingResponse(
         handle_message_stream(
@@ -197,6 +215,7 @@ def chat_stream(payload: StreamRequest) -> StreamingResponse:
             payload.message,
             customer_email=payload.customer_email,
             conv_store=get_conversation_store(),
+            request_id=request.state.request_id,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},

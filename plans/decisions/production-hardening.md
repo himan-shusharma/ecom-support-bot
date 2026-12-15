@@ -22,7 +22,7 @@ failure first, then fix it, then publish the difference.
 
 | Symptom | Measurement |
 |---|---|
-| Full suite, ambient `.env` present | 410 passed, 15 skipped, ~2.3s (was: hang) |
+| Full suite, ambient `.env` present | 418 passed, 15 skipped, ~2.4s (was: hang) |
 | Per-test blocking | Watchdog fails a single test after 60s instead of hanging the run |
 | Durable stores | Selected from settings and injected into the API; both use the shared pool |
 | Pool | Bounded, tested for reuse, exhaustion, discard-on-failure, and concurrency |
@@ -58,7 +58,9 @@ worker thread, so Anthropic and Postgres calls cannot freeze other requests.
 ### Trust boundaries are explicit
 
 - Customer memory is untrusted text: sanitized, capped, delimited, and placed after the rules.
-- An optional shared-secret API key gates every non-health route; a gateway owns real identity.
+- An optional shared-secret API key (constant-time check) gates every route except the
+  `/health` and `/ready` probes; a gateway owns real identity. Rate-limit keys honour
+  `X-Forwarded-For` only from configured trusted proxies.
 - CORS comes from configuration.
 - A per-worker sliding-window limiter is a guard, not a global quota.
 
@@ -83,6 +85,10 @@ An independent reviewer was asked to falsify this work. It found, and this pass 
 - The pool could exceed its cap while replacing a dead connection, and could release into a
   closed pool. Both are fixed and covered.
 - A stored fact could close the `<customer_context>` delimiter. Angle brackets are stripped.
+- Several fixes had no test that failed without them. Each now has a regression test, and each
+  was checked by reverting the fix in a copy of the repo and confirming the test fails:
+  delimiter escaping, X-Forwarded-For trust, limiter LRU, conversation-store injection,
+  stream `sources`/request id, and pool replacement accounting.
 
 ## Deliberately not done
 

@@ -113,9 +113,8 @@ class PostgresDatabase:
         # both grow the pool past max_size.
         with self._lock:
             self._created = max(0, self._created - 1)
-            if self._closed:
-                may_replace = False
-            elif self._created < self._max_size:
+            pool_closed = self._closed
+            if not pool_closed and self._created < self._max_size:
                 self._created += 1
                 may_replace = True
             else:
@@ -125,7 +124,9 @@ class PostgresDatabase:
         except Exception:
             _LOG.debug("closing a dead connection failed", exc_info=True)
         if not may_replace:
-            raise PoolClosedError("database pool is closed")
+            if pool_closed:
+                raise PoolClosedError("database pool is closed")
+            raise PoolExhaustedError("no free slot to replace a dead connection")
         try:
             return self._connector()
         except BaseException:

@@ -35,6 +35,7 @@ class Settings:
     rate_limit_window_seconds: int = 60
     eval_enabled: bool = False
     ticket_log_path: str | None = None
+    trusted_proxies: str = ""
 
     def __post_init__(self) -> None:
         if self.data_backend not in _DATA_BACKENDS:
@@ -102,6 +103,7 @@ class Settings:
             rate_limit_window_seconds=integer("SUPPORTBOT_RATE_LIMIT_WINDOW_SECONDS", 60),
             eval_enabled=flag("SUPPORTBOT_EVAL_ENABLED", False),
             ticket_log_path=optional("SUPPORTBOT_TICKET_LOG"),
+            trusted_proxies=value("SUPPORTBOT_TRUSTED_PROXIES", ""),
         )
 
 
