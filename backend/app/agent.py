@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
+import uuid
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from .config import get_settings
@@ -89,6 +92,146 @@ class ToolEvent:
     output: dict[str, Any]
 
 
+MODEL = "claude-haiku-4-5-20251001"
+MAX_TOKENS = 1024
+MAX_TOOL_ROUNDS = 6
+MAX_HISTORY_MESSAGES = 20
+LLM_TIMEOUT_SECONDS = 30.0
+
+_LOG = logging.getLogger(__name__)
+
+_NO_REPLY = "I'm sorry, I couldn't process that request."
+_STEP_LIMIT_REPLY = (
+    "I stopped after several steps without finishing, so I have not completed this request. "
+    "Please retry with a narrower question or contact support."
+)
+
+
+@dataclass
+class TurnContext:
+    messages: list[dict[str, Any]]
+    customer_id: str | None
+    customer_store: CustomerStore
+    system_prompt: str
+    returning_customer: bool
+
+
+def _prepare_turn(
+    session_id: str,
+    message: str,
+    customer_email: str | None,
+    conv_store: ConversationStore | None,
+    customer_store: CustomerStore | None,
+) -> TurnContext:
+    """Load history and customer context once, for both the sync and stream paths."""
+    if conv_store is not None:
+        prior: list[dict[str, Any]] = conv_store.load_turns(session_id)
+    else:
+        prior = SESSION_MEMORY.get(session_id, [])[-MAX_HISTORY_MESSAGES:]
+    messages: list[dict[str, Any]] = [*prior, {"role": "user", "content": message}]
+
+    effective_store = customer_store if customer_store is not None else get_customer_store()
+    customer_id: str | None = None
+    returning_customer = False
+    system_prompt = SYSTEM_PROMPT
+    if customer_email:
+        customer = effective_store.upsert_customer(email=customer_email, name="")
+        customer_id = customer["customer_id"]
+        effective_store.link_session(session_id, customer_id)
+        facts = effective_store.load_memory_facts(customer_id)
+        prior_orders = effective_store.get_customer_orders(customer_id)
+        returning_customer = bool(facts or prior_orders)
+        context = build_customer_context(facts=facts, prior_order_ids=prior_orders)
+        system_prompt = build_system_prompt(customer_context=context)
+
+    return TurnContext(
+        messages=messages,
+        customer_id=customer_id,
+        customer_store=effective_store,
+        system_prompt=system_prompt,
+        returning_customer=returning_customer,
+    )
+
+
+def _execute_tool_event(
+    name: str,
+    inputs: dict[str, Any],
+    repo: Any,
+    turn: TurnContext,
+    trace: Any,
+) -> tuple[Any, ToolEvent]:
+    """Run one tool call. Failures become a structured result, never a 500."""
+    try:
+        result = _execute_tool(name, inputs, repo=repo)
+    except Exception:
+        _LOG.warning("tool %s failed", name, exc_info=True)
+        result = {
+            "error": "tool_failed",
+            "message": f"The {name} tool could not be completed.",
+        }
+    degraded = isinstance(result, dict) and "error" in result
+    trace.observe("tool_call", {"name": name, "degraded": degraded})
+    if name == "lookup_order" and turn.customer_id:
+        order_id = inputs.get("order_id")
+        if order_id:
+            turn.customer_store.link_order(turn.customer_id, order_id)
+    return result, ToolEvent(name, inputs, result)
+
+
+def _persist_turn(
+    session_id: str,
+    message: str,
+    reply: str,
+    conv_store: ConversationStore | None,
+) -> None:
+    """Store plain text turns in exactly one place, bounded."""
+    if conv_store is not None:
+        conv_store.save_turn(session_id, "user", message)
+        conv_store.save_turn(session_id, "assistant", reply)
+        return
+    history = SESSION_MEMORY.setdefault(session_id, [])
+    history.extend(
+        [
+            {"role": "user", "content": message},
+            {"role": "assistant", "content": reply},
+        ]
+    )
+    del history[:-MAX_HISTORY_MESSAGES]
+
+
+def _build_result(
+    reply: str,
+    tool_events: list[ToolEvent],
+    session_id: str,
+    mode: str,
+    returning_customer: bool,
+) -> dict[str, Any]:
+    return {
+        "reply": reply,
+        "tool_events": [
+            {"name": event.name, "input": event.input, "output": event.output}
+            for event in tool_events
+        ],
+        "sources": _extract_sources(tool_events),
+        "session_id": session_id,
+        "mode": mode,
+        "returning_customer": returning_customer,
+    }
+
+
+def _done_payload(result: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "session_id": result["session_id"],
+        "tool_count": len(result["tool_events"]),
+        "sources": result["sources"],
+        "returning_customer": result.get("returning_customer", False),
+    }
+
+
+def _text_of(content: list[Any], default: str = _NO_REPLY) -> str:
+    return next((block.text for block in content if hasattr(block, "text")), default)
+
+
 # ---------------------------------------------------------------------------
 # Tool implementations
 # ---------------------------------------------------------------------------
@@ -137,30 +280,35 @@ def _execute_tool(name: str, inputs: dict[str, Any], repo=None) -> dict[str, Any
 # ---------------------------------------------------------------------------
 
 
-def _repo_for_mode(mode: str):
-    """Return the repository instance appropriate for the requested mode."""
+@lru_cache(maxsize=1)
+def _keyword_repository() -> InMemoryRepository:
+    return InMemoryRepository(orders=ORDERS, knowledge_documents=KNOWLEDGE_BASE)
+
+
+@lru_cache(maxsize=1)
+def _fulltext_repository() -> Any:
+    """Phase 2 comparison: Postgres full-text only, no embeddings or reranking."""
     settings = get_settings()
-    fallback = InMemoryRepository(orders=ORDERS, knowledge_documents=KNOWLEDGE_BASE)
+    database = get_database()
+    if database is None or settings.data_backend != "postgres":
+        return _keyword_repository()
+    return PostgresRepository(
+        database=database,
+        fallback=_keyword_repository(),
+        voyage_api_key=None,
+        enable_reranking=False,
+        candidate_depth=settings.retrieval_candidate_depth,
+        final_depth=settings.retrieval_final_depth,
+        retrieval_mode=settings.retrieval_mode,
+    )
 
+
+def _repo_for_mode(mode: str):
+    """phase1 and phase2 are fixed comparison adapters; everything else is configured."""
     if mode == "phase1":
-        return fallback
-
-    if mode in ("phase2", "phase3", "phase4"):
-        database = get_database()
-        if settings.data_backend == "postgres" and database is not None:
-            return PostgresRepository(
-                database=database,
-                fallback=fallback,
-                voyage_api_key=settings.voyage_api_key
-                if mode != "phase2" or settings.voyage_api_key
-                else None,
-                enable_reranking=getattr(settings, "enable_reranking", False),
-                candidate_depth=getattr(settings, "retrieval_candidate_depth", 20),
-                final_depth=getattr(settings, "retrieval_final_depth", 3),
-                retrieval_mode=getattr(settings, "retrieval_mode", "weighted"),
-            )
-        return fallback
-
+        return _keyword_repository()
+    if mode == "phase2":
+        return _fulltext_repository()
     return get_repository()
 
 
@@ -189,49 +337,30 @@ def _handle_message_impl(
     if hasattr(repo, "tracer"):
         repo.tracer = trace
 
-    # --- conversation history ---
-    if conv_store is not None:
-        prior_turns = conv_store.load_turns(session_id)
-        messages: list[dict[str, Any]] = list(prior_turns) + [{"role": "user", "content": message}]
-    else:
-        history = SESSION_MEMORY.setdefault(session_id, [])
-        history.append({"role": "user", "content": message})
-        messages = list(history)
-
-    # --- customer context ---
-    # Fall back to the module-level singleton so API calls without an injected
-    # store still get customer memory wiring when customer_email is provided.
-    eff_customer_store = customer_store if customer_store is not None else get_customer_store()
-    customer_id: str | None = None
-    system_prompt_text = SYSTEM_PROMPT
-    if customer_email:
-        customer = eff_customer_store.upsert_customer(email=customer_email, name="")
-        customer_id = customer["customer_id"]
-        eff_customer_store.link_session(session_id, customer_id)
-        facts = eff_customer_store.load_memory_facts(customer_id)
-        prior_orders = eff_customer_store.get_customer_orders(customer_id)
-        ctx = build_customer_context(facts=facts, prior_order_ids=prior_orders)
-        system_prompt_text = build_system_prompt(customer_context=ctx)
-
-    client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+    turn = _prepare_turn(session_id, message, customer_email, conv_store, customer_store)
+    client = anthropic.Anthropic(
+        api_key=settings.anthropic_api_key,
+        timeout=LLM_TIMEOUT_SECONDS,
+        max_retries=2,
+    )
     tool_events: list[ToolEvent] = []
-    reply = "I'm sorry, I couldn't process that request."
+    reply = _NO_REPLY
 
-    while True:
+    for _round in range(MAX_TOOL_ROUNDS):
         started = time.monotonic()
         response = client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=1024,
-            system=system_prompt_text,
+            model=MODEL,
+            max_tokens=MAX_TOKENS,
+            system=turn.system_prompt,
             tools=TOOLS,
-            messages=messages,
+            messages=turn.messages,
         )
         usage = _usage_metadata(response)
         trace.observe(
             "generation",
             timed_fields(
                 started,
-                model="claude-haiku-4-5-20251001",
+                model=MODEL,
                 **usage,
                 estimated_cost_usd=_estimated_cost(usage),
                 degraded=False,
@@ -239,53 +368,29 @@ def _handle_message_impl(
         )
 
         assistant_content = response.content
-        messages.append({"role": "assistant", "content": assistant_content})
+        turn.messages.append({"role": "assistant", "content": assistant_content})
 
         if response.stop_reason != "tool_use":
-            reply = next(
-                (block.text for block in assistant_content if hasattr(block, "text")),
-                reply,
-            )
+            reply = _text_of(assistant_content, reply)
             break
 
         tool_result_blocks: list[dict[str, Any]] = []
         for block in assistant_content:
-            if block.type == "tool_use":
-                result = _execute_tool(block.name, dict(block.input), repo=repo)
-                trace.observe("tool_call", {"name": block.name, "degraded": False})
-                tool_events.append(ToolEvent(block.name, dict(block.input), result))
-                if block.name == "lookup_order" and customer_id is not None:
-                    order_id = dict(block.input).get("order_id")
-                    if order_id:
-                        eff_customer_store.link_order(customer_id, order_id)
-                tool_result_blocks.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": block.id,
-                        "content": json.dumps(result),
-                    }
-                )
-
-        messages.append({"role": "user", "content": tool_result_blocks})
-
-    # --- persist turns ---
-    if conv_store is not None:
-        conv_store.save_turn(session_id, "user", message)
-        conv_store.save_turn(session_id, "assistant", reply)
+            if block.type != "tool_use":
+                continue
+            inputs = dict(block.input)
+            result, event = _execute_tool_event(block.name, inputs, repo, turn, trace)
+            tool_events.append(event)
+            tool_result_blocks.append(
+                {"type": "tool_result", "tool_use_id": block.id, "content": json.dumps(result)}
+            )
+        turn.messages.append({"role": "user", "content": tool_result_blocks})
     else:
-        SESSION_MEMORY[session_id] = messages
+        reply = _STEP_LIMIT_REPLY
 
-    result = {
-        "reply": reply,
-        "tool_events": [
-            {"name": e.name, "input": e.input, "output": e.output} for e in tool_events
-        ],
-        "sources": _extract_sources(tool_events),
-        "session_id": session_id,
-        "mode": mode,
-    }
+    _persist_turn(session_id, message, reply, conv_store)
     finish_trace(session_id)
-    return result
+    return _build_result(reply, tool_events, session_id, mode, turn.returning_customer)
 
 
 def handle_message(
@@ -320,18 +425,21 @@ async def _handle_message_stream_impl(
     conv_store: ConversationStore | None = None,
     customer_store: CustomerStore | None = None,
 ):
-    """Async generator yielding SSE-formatted event strings for Phase 4."""
+    """Async generator yielding SSE-formatted events.
+
+    Shares history, customer context, tool execution, persistence, and limits
+    with the synchronous path; only the token delivery differs.
+    """
     settings = get_settings()
     trace = begin_trace(session_id, {"mode": "phase4", "request": "chat_stream"})
+    request_id = uuid.uuid4().hex[:12]
 
     if not settings.anthropic_api_key:
         result = _handle_message_deterministic(session_id, message, mode="phase3", trace=trace)
         yield _sse("token", {"text": result["reply"]})
-        for e in result["tool_events"]:
-            yield _sse(
-                "tool_result", {"name": e["name"], "input": e["input"], "output": e["output"]}
-            )
-        yield _sse("done", {"session_id": session_id, "tool_count": len(result["tool_events"])})
+        for event in result["tool_events"]:
+            yield _sse("tool_result", event)
+        yield _sse("done", {**_done_payload(result), "request_id": request_id})
         return
 
     import anthropic
@@ -339,48 +447,28 @@ async def _handle_message_stream_impl(
     repo = _repo_for_mode("phase4")
     if hasattr(repo, "tracer"):
         repo.tracer = trace
-
-    # --- conversation history ---
-    if conv_store is not None:
-        prior_turns = conv_store.load_turns(session_id)
-        messages: list[dict[str, Any]] = list(prior_turns) + [{"role": "user", "content": message}]
-    else:
-        history = SESSION_MEMORY.setdefault(session_id, [])
-        history.append({"role": "user", "content": message})
-        messages = list(history)
-
-    # --- customer context ---
-    eff_customer_store = customer_store if customer_store is not None else get_customer_store()
-    customer_id: str | None = None
-    returning_customer = False
-    system_prompt_text = SYSTEM_PROMPT
-    if customer_email:
-        customer = eff_customer_store.upsert_customer(email=customer_email, name="")
-        customer_id = customer["customer_id"]
-        eff_customer_store.link_session(session_id, customer_id)
-        facts = eff_customer_store.load_memory_facts(customer_id)
-        prior_orders = eff_customer_store.get_customer_orders(customer_id)
-        returning_customer = bool(facts or prior_orders)
-        ctx = build_customer_context(facts=facts, prior_order_ids=prior_orders)
-        system_prompt_text = build_system_prompt(customer_context=ctx)
-
-    client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+    turn = _prepare_turn(session_id, message, customer_email, conv_store, customer_store)
+    client = anthropic.Anthropic(
+        api_key=settings.anthropic_api_key,
+        timeout=LLM_TIMEOUT_SECONDS,
+        max_retries=2,
+    )
     tool_events: list[ToolEvent] = []
     final_reply = ""
 
     try:
-        while True:
-            # Collect the full response for tool handling, stream tokens as they arrive
+        for _round in range(MAX_TOOL_ROUNDS):
             tool_result_blocks: list[dict[str, Any]] = []
-            assistant_content = []
+            round_text = ""
             stop_reason = None
+            started = time.monotonic()
 
             with client.messages.stream(
-                model="claude-haiku-4-5-20251001",
-                max_tokens=1024,
-                system=system_prompt_text,
+                model=MODEL,
+                max_tokens=MAX_TOKENS,
+                system=turn.system_prompt,
                 tools=TOOLS,
-                messages=messages,
+                messages=turn.messages,
             ) as stream:
                 current_tool_use: dict[str, Any] | None = None
                 current_input_json = ""
@@ -400,87 +488,95 @@ async def _handle_message_stream_impl(
                     elif etype == "content_block_delta":
                         delta = event.delta
                         if delta.type == "text_delta":
-                            final_reply += delta.text
+                            round_text += delta.text
                             yield _sse("token", {"text": delta.text})
                         elif delta.type == "input_json_delta":
                             current_input_json += delta.partial_json
 
-                    elif etype == "content_block_stop":
-                        if current_tool_use is not None:
-                            try:
-                                parsed_input = (
-                                    json.loads(current_input_json) if current_input_json else {}
-                                )
-                            except json.JSONDecodeError:
-                                parsed_input = {}
-                            current_tool_use["input"] = parsed_input
-                            result = _execute_tool(
-                                current_tool_use["name"], parsed_input, repo=repo
+                    elif etype == "content_block_stop" and current_tool_use is not None:
+                        name = current_tool_use["name"]
+                        try:
+                            parsed_input = (
+                                json.loads(current_input_json) if current_input_json else {}
                             )
-                            trace.observe(
-                                "tool_call", {"name": current_tool_use["name"], "degraded": False}
+                        except json.JSONDecodeError:
+                            parsed_input = None
+                        if parsed_input is None:
+                            result = {
+                                "error": "invalid_tool_input",
+                                "message": "The tool call was malformed and was not executed.",
+                            }
+                            event_out = ToolEvent(name, {}, result)
+                        else:
+                            result, event_out = _execute_tool_event(
+                                name, parsed_input, repo, turn, trace
                             )
-                            tool_events.append(
-                                ToolEvent(current_tool_use["name"], parsed_input, result)
-                            )
-                            if (
-                                current_tool_use["name"] == "lookup_order"
-                                and customer_id is not None
-                            ):
-                                order_id = parsed_input.get("order_id")
-                                if order_id:
-                                    eff_customer_store.link_order(customer_id, order_id)
-                            yield _sse(
-                                "tool_result",
-                                {
-                                    "name": current_tool_use["name"],
-                                    "input": parsed_input,
-                                    "output": result,
-                                },
-                            )
-                            tool_result_blocks.append(
-                                {
-                                    "type": "tool_result",
-                                    "tool_use_id": current_tool_use["id"],
-                                    "content": json.dumps(result),
-                                }
-                            )
-                            current_tool_use = None
+                        tool_events.append(event_out)
+                        yield _sse(
+                            "tool_result",
+                            {
+                                "name": event_out.name,
+                                "input": event_out.input,
+                                "output": event_out.output,
+                            },
+                        )
+                        tool_result_blocks.append(
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": current_tool_use["id"],
+                                "content": json.dumps(result),
+                            }
+                        )
+                        current_tool_use = None
 
                 final_message = stream.get_final_message()
                 usage = _usage_metadata(final_message)
                 trace.observe(
-                    "generation", {"model": "claude-haiku-4-5-20251001", **usage, "degraded": False}
+                    "generation",
+                    timed_fields(
+                        started,
+                        model=MODEL,
+                        **usage,
+                        estimated_cost_usd=_estimated_cost(usage),
+                        degraded=False,
+                    ),
                 )
-                assistant_content = final_message.content
                 stop_reason = final_message.stop_reason
-
-            messages.append({"role": "assistant", "content": assistant_content})
+                turn.messages.append({"role": "assistant", "content": final_message.content})
 
             if stop_reason != "tool_use":
+                final_reply = round_text or _NO_REPLY
                 break
-
-            messages.append({"role": "user", "content": tool_result_blocks})
-
-        # --- persist turns ---
-        if conv_store is not None:
-            conv_store.save_turn(session_id, "user", message)
-            conv_store.save_turn(session_id, "assistant", final_reply)
+            turn.messages.append({"role": "user", "content": tool_result_blocks})
         else:
-            SESSION_MEMORY[session_id] = messages
+            final_reply = _STEP_LIMIT_REPLY
+            yield _sse("token", {"text": final_reply})
 
+        _persist_turn(session_id, message, final_reply, conv_store)
         yield _sse(
             "done",
             {
                 "session_id": session_id,
                 "tool_count": len(tool_events),
                 "sources": _extract_sources(tool_events),
-                "returning_customer": returning_customer,
+                "returning_customer": turn.returning_customer,
+                "request_id": request_id,
             },
         )
 
-    except Exception as exc:
-        yield _sse("error", {"message": str(exc)})
+    except Exception:
+        _LOG.exception(
+            "chat stream failed",
+            extra={"request_id": request_id, "session_id": session_id},
+        )
+        yield _sse(
+            "error",
+            {
+                "code": "internal_error",
+                "message": "Something went wrong handling this request. Please retry.",
+                "request_id": request_id,
+            },
+        )
 
 
 async def handle_message_stream(
@@ -562,32 +658,6 @@ async def handle_compare(message: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Deterministic fallback — phase1 and phase2, and no-API-key path
 # ---------------------------------------------------------------------------
-
-_STOP_WORDS = {
-    "a",
-    "an",
-    "and",
-    "are",
-    "can",
-    "do",
-    "does",
-    "for",
-    "have",
-    "how",
-    "i",
-    "is",
-    "it",
-    "my",
-    "of",
-    "or",
-    "the",
-    "to",
-    "what",
-    "when",
-    "where",
-    "why",
-    "you",
-}
 
 _FALLBACK_MEMORY: dict[str, list[dict[str, str]]] = {}
 _MAX_HISTORY = 20

@@ -1,6 +1,5 @@
 """Phase 1 deep-candidate retrieval contract (red/green TDD)."""
 
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from backend.app.repository import InMemoryRepository, PostgresRepository
@@ -81,22 +80,28 @@ def test_rerank_failure_is_marked_degraded() -> None:
 
 def test_production_repository_wiring_uses_configured_depths_and_reranking() -> None:
     from backend.app.agent import _repo_for_mode
+    from backend.app.config import Settings
+    from backend.app.repository import get_repository
+    from backend.tests.fakes import FakeDatabase
 
-    settings = SimpleNamespace(
+    settings = Settings(
         data_backend="postgres",
-        database_url="dsn",
+        database_url="postgresql://unused",
         voyage_api_key="voyage",
         enable_reranking=True,
         retrieval_candidate_depth=17,
         retrieval_final_depth=2,
     )
-    from backend.tests.fakes import FakeDatabase
+    get_repository.cache_clear()
+    try:
+        with (
+            patch("backend.app.repository.get_settings", return_value=settings),
+            patch("backend.app.repository.get_database", return_value=FakeDatabase()),
+        ):
+            repo = _repo_for_mode("phase3")
+    finally:
+        get_repository.cache_clear()
 
-    with (
-        patch("backend.app.agent.get_settings", return_value=settings),
-        patch("backend.app.agent.get_database", return_value=FakeDatabase()),
-    ):
-        repo = _repo_for_mode("phase3")
     assert repo.enable_reranking is True
     assert repo.candidate_depth == 17
     assert repo.final_depth == 2

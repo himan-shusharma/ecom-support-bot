@@ -1,0 +1,134 @@
+"""Controls at the agent seam: bounded loops, structured tool failures, safe errors."""
+
+from __future__ import annotations
+
+import asyncio
+import unittest
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+from backend.app import agent
+from backend.app.agent import (
+    SESSION_MEMORY,
+    _extract_sources,
+    handle_message,
+    handle_message_stream,
+)
+
+
+def _text_block(text: str) -> MagicMock:
+    block = MagicMock()
+    block.type = "text"
+    block.text = text
+    return block
+
+
+def _tool_use_block(name: str, inputs: dict[str, Any], tool_id: str = "tu-1") -> MagicMock:
+    block = MagicMock()
+    block.type = "tool_use"
+    block.id = tool_id
+    block.name = name
+    block.input = inputs
+    return block
+
+
+def _response(stop_reason: str, *blocks: MagicMock) -> MagicMock:
+    response = MagicMock()
+    response.stop_reason = stop_reason
+    response.content = list(blocks)
+    response.usage = None
+    return response
+
+
+class AgentControlTests(unittest.TestCase):
+    def setUp(self) -> None:
+        SESSION_MEMORY.clear()
+        agent._FALLBACK_MEMORY.clear()
+        patcher = patch(
+            "backend.app.agent.get_settings",
+            return_value=MagicMock(anthropic_api_key="test-key"),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(SESSION_MEMORY.clear)
+        self.addCleanup(agent._FALLBACK_MEMORY.clear)
+
+    def _patch_client(self, create=None, stream=None) -> MagicMock:
+        client = MagicMock()
+        if create is not None:
+            client.messages.create.side_effect = create
+        if stream is not None:
+            client.messages.stream.side_effect = stream
+        patcher = patch("anthropic.Anthropic", return_value=client)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return client
+
+    def test_tool_loop_stops_at_the_round_limit(self) -> None:
+        looping = [
+            _response("tool_use", _tool_use_block("lookup_order", {"order_id": "ORD-1001"}))
+            for _ in range(agent.MAX_TOOL_ROUNDS + 5)
+        ]
+        client = self._patch_client(create=looping)
+
+        result = handle_message("session-loop", "where is my order ORD-1001?")
+
+        self.assertEqual(client.messages.create.call_count, agent.MAX_TOOL_ROUNDS)
+        self.assertEqual(result["reply"], agent._STEP_LIMIT_REPLY)
+
+    def test_tool_failure_is_a_structured_result_not_an_exception(self) -> None:
+        # lookup_order requires order_id, so this raises TypeError inside the tool.
+        self._patch_client(
+            create=[
+                _response("tool_use", _tool_use_block("lookup_order", {"wrong": "arg"})),
+                _response("end_turn", _text_block("Let me hand this to a human.")),
+            ]
+        )
+
+        result = handle_message("session-bad-tool", "check my order")
+
+        output = result["tool_events"][0]["output"]
+        self.assertEqual(output["error"], "tool_failed")
+        self.assertEqual(result["reply"], "Let me hand this to a human.")
+
+    def test_session_memory_is_bounded(self) -> None:
+        session = "bounded"
+        for _ in range(agent.MAX_HISTORY_MESSAGES):
+            agent._persist_turn(session, "hi", "hello", None)
+        self.assertLessEqual(len(SESSION_MEMORY[session]), agent.MAX_HISTORY_MESSAGES)
+
+    def test_stream_error_is_generic_and_correlated(self) -> None:
+        self._patch_client(stream=RuntimeError("postgresql://user:pw@internal-host/db"))
+
+        async def collect() -> list[str]:
+            return [event async for event in handle_message_stream("session-error", "help")]
+
+        events = asyncio.run(collect())
+        payload = "\n".join(events)
+        self.assertIn("event: error", payload)
+        self.assertNotIn("internal-host", payload)
+        self.assertNotIn("user:pw", payload)
+        self.assertIn("request_id", payload)
+
+    def test_sources_are_unique_sorted_and_suppress_weak_matches(self) -> None:
+        events = [
+            agent.ToolEvent(
+                "search_knowledge_base",
+                {"query": "q"},
+                [
+                    {"title": "Shipping policy", "category": "policy", "score": 0.9},
+                    {"title": "Shipping policy", "category": "policy", "score": 0.8},
+                    {"title": "Weak", "category": "policy", "score": 0.05},
+                    {"title": "Refund policy", "category": "policy", "score": 0.4},
+                ],
+            ),
+            agent.ToolEvent("lookup_order", {}, {"found": True}),
+        ]
+
+        sources = _extract_sources(events)
+
+        self.assertEqual([s["title"] for s in sources], ["Shipping policy", "Refund policy"])
+
+
+if __name__ == "__main__":
+    unittest.main()
