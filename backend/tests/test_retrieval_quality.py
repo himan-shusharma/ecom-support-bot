@@ -18,6 +18,7 @@ import unittest
 
 from backend.app.data import KNOWLEDGE_BASE
 from backend.app.repository import HYBRID_CONFIDENCE_THRESHOLD, InMemoryRepository
+from backend.tests.env_helpers import read_env as _read_env
 
 SEMANTIC_QUERIES = [
     # (query, expected_document_title_substring)
@@ -84,18 +85,6 @@ def _integration_available() -> bool:
     )
 
 
-def _read_env(key: str) -> str | None:
-    from pathlib import Path
-
-    env_path = Path(".env")
-    if not env_path.exists():
-        return None
-    for line in env_path.read_text().splitlines():
-        line = line.strip()
-        if line.startswith(key + "="):
-            value = line[len(key) + 1 :]
-            return value if value else None
-    return None
 
 
 @unittest.skipUnless(_integration_available(), "Requires VOYAGE_API_KEY and DATABASE_URL")
@@ -256,17 +245,6 @@ class InferCategoryRemovalTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
-def _read_env(key: str) -> str | None:
-    from pathlib import Path
-
-    env = Path(".env")
-    if not env.exists():
-        return None
-    for line in env.read_text().splitlines():
-        if line.startswith(key + "="):
-            v = line[len(key) + 1 :]
-            return v if v else None
-    return None
 
 
 def _voyage_key() -> str | None:

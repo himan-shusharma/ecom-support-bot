@@ -1013,35 +1013,15 @@ class AgentEvalScoringTests(unittest.TestCase):
 
 
 def _voyage_key() -> str | None:
-    import os
-    from pathlib import Path
+    from backend.tests.env_helpers import read_env
 
-    val = os.getenv("VOYAGE_API_KEY")
-    if val:
-        return val
-    env = Path(".env")
-    if env.exists():
-        for line in env.read_text().splitlines():
-            if line.startswith("VOYAGE_API_KEY="):
-                v = line[len("VOYAGE_API_KEY=") :]
-                return v if v else None
-    return None
+    return read_env("VOYAGE_API_KEY")
 
 
 def _anthropic_key() -> str | None:
-    import os
-    from pathlib import Path
+    from backend.tests.env_helpers import read_env
 
-    val = os.getenv("ANTHROPIC_API_KEY")
-    if val:
-        return val
-    env = Path(".env")
-    if env.exists():
-        for line in env.read_text().splitlines():
-            if line.startswith("ANTHROPIC_API_KEY="):
-                v = line[len("ANTHROPIC_API_KEY=") :]
-                return v if v else None
-    return None
+    return read_env("ANTHROPIC_API_KEY")
 
 
 @unittest.skipUnless(_voyage_key(), "Requires VOYAGE_API_KEY")
