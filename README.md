@@ -1,6 +1,6 @@
 # SupportBot
 
-An e-commerce support agent that answers product questions from a grounded knowledge base, looks up orders, guides refunds, and remembers customer context.
+SupportBot is an e-commerce support agent. It answers product questions from a knowledge base. It looks up orders. It guides refunds. It remembers customer context.
 
 [Read the build notes](https://himanshu-sharma.medium.com/i-kept-adding-ai-to-my-support-bot-it-kept-breaking-in-new-ways-49b1ae4ff658)
 
@@ -27,7 +27,7 @@ flowchart LR
     API --> E[Evaluation dashboard]
 ```
 
-Without API keys, the same API runs with deterministic routing and in-memory knowledge and order data.
+You do not need API keys to run the API. Without keys, the API uses deterministic routing. It also uses in-memory knowledge and order data.
 
 ## Repository guide
 
@@ -40,7 +40,7 @@ Without API keys, the same API runs with deterministic routing and in-memory kno
 
 ## Request flow
 
-Start the server, open [`frontend/index.html`](frontend/index.html), and send:
+Start the server. Open [`frontend/index.html`](frontend/index.html). Send this message:
 
 > My order ORD-1002 arrived damaged, I want a refund.
 
@@ -55,13 +55,13 @@ The request shows:
 
 | Feature | Status |
 |---|---|
-| Knowledge questions | Hybrid text and vector retrieval with optional Voyage reranking |
-| Order lookup | Supabase with an in-memory fallback |
+| Knowledge questions | Hybrid text and vector retrieval. Optional Voyage reranking |
+| Order lookup | Supabase. In-memory fallback |
 | Refund requests | Checks delivery status before the request |
 | Chat UI | Streams tokens, tool activity, and sources over SSE |
-| Customer memory | Stores orders and facts in Postgres with a 90-day fact TTL |
+| Customer memory | Stores orders and facts in Postgres. Facts expire after 90 days |
 | Tests | Retrieval, agent, unsafe request, synthetic, end-to-end, API contract, and control checks |
-| Results page | `GET /eval` and `POST /eval/memory`, only when `SUPPORTBOT_EVAL_ENABLED=true` |
+| Results page | `GET /eval` and `POST /eval/memory`. Only when `SUPPORTBOT_EVAL_ENABLED=true` |
 | CI | Checks saved retrieval and unsafe request baselines |
 | Tracing | Optional Langfuse traces for live runs |
 
@@ -69,11 +69,11 @@ The request shows:
 
 | Area | Current limit |
 |---|---|
-| Access | A shared-secret API key boundary, per-client rate limiting, and configurable CORS exist, but there is no authentication, tenant isolation, or session ownership. A gateway owns identity |
-| Agent loop | Tool rounds are capped and provider calls have timeouts and retries; there is no per-conversation token or cost budget yet |
-| Customer memory | Facts are sanitized, capped, and delimited as untrusted data, but there is no review step before they are stored |
-| Human handoff | Tickets go to an in-memory or JSONL sink (`SUPPORTBOT_TICKET_LOG`); no external support system is connected |
-| Database | Connections are pooled, but schema migrations are still applied by hand |
+| Access | The API has a shared-secret key boundary, per-client rate limiting, and configurable CORS. It has no authentication, tenant isolation, or session ownership. A gateway owns identity |
+| Agent loop | Tool rounds are capped. Provider calls have timeouts and retries. There is no per-conversation token or cost budget yet |
+| Customer memory | Facts are sanitized, capped, and delimited as untrusted data. There is no review step before storage |
+| Human handoff | Tickets go to an in-memory or JSONL sink (`SUPPORTBOT_TICKET_LOG`). No external support system is connected |
+| Database | Connections are pooled. Schema migrations are still applied by hand |
 | Knowledge sources | `backend/app/data.py` duplicates the markdown corpus in `backend/knowledge/` for the in-memory path |
 
 ## Quick start
@@ -83,8 +83,7 @@ pip install -r backend/requirements.txt
 uvicorn backend.app.main:app --reload --env-file .env
 ```
 
-`--env-file` is optional; without it the process uses the ambient environment and
-falls back to in-memory data and deterministic routing.
+`--env-file` is optional. If you omit it, the process uses the ambient environment. It then falls back to in-memory data and deterministic routing.
 
 Run tests:
 
@@ -146,7 +145,7 @@ curl -s -X POST http://localhost:8000/api/chat \
 
 ## Tests and evals
 
-The retrieval test has 15 documents and 62 questions. Of these, 52 have an expected answer. The tests compare retrieval methods and check for drops against the saved results. A smaller end-to-end set checks the final answer and tool calls together.
+The retrieval test has 15 documents and 62 questions. 52 of these questions have an expected answer. The tests compare retrieval methods. They also check for drops against the saved results. A smaller end-to-end set checks the final answer and the tool calls together.
 
 ```bash
 # Test all retrieval methods
@@ -170,6 +169,6 @@ Each run saves JSON files in `backend/eval/results/`. The results page is at `GE
 
 [`docs/benchmark.md`](docs/benchmark.md) has the result table, cost and latency charts, and run history. [`docs/eval.md`](docs/eval.md) explains the metrics.
 
-The tests cover retrieval, tool choice, refusals, unsafe requests, and a small set of full conversations. They don't cover every order ID format, every unknown order response, or every difference between the in-memory and Postgres paths.
+The tests cover retrieval, tool choice, refusals, unsafe requests, and a small set of full conversations. They do not cover every order ID format. They do not cover every unknown order response. They do not cover every difference between the in-memory and Postgres paths.
 
 Built by [Himanshu Sharma](https://nocodeassistant.agency).
