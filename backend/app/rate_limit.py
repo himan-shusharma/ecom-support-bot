@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 
 
@@ -30,7 +30,7 @@ class SlidingWindowLimiter:
         self.window_seconds = window_seconds
         self._clock = clock
         self._max_keys = max_keys
-        self._hits: dict[str, deque[float]] = {}
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()
         self._lock = threading.Lock()
 
     def allow(self, key: str) -> bool:
@@ -38,6 +38,7 @@ class SlidingWindowLimiter:
         cutoff = now - self.window_seconds
         with self._lock:
             hits = self._hits.setdefault(key, deque())
+            self._hits.move_to_end(key)
             while hits and hits[0] <= cutoff:
                 hits.popleft()
             if len(hits) >= self.limit:
@@ -47,12 +48,14 @@ class SlidingWindowLimiter:
                 self._evict(cutoff)
             return True
 
+    @property
+    def active_keys(self) -> int:
+        with self._lock:
+            return len(self._hits)
+
     def _evict(self, cutoff: float) -> None:
-        stale = [key for key, hits in self._hits.items() if not hits or hits[-1] <= cutoff]
-        for key in stale:
+        for key in [key for key, hits in self._hits.items() if not hits or hits[-1] <= cutoff]:
             del self._hits[key]
         # Still too many live keys: drop the least recently used ones.
-        overflow = len(self._hits) - self._max_keys
-        if overflow > 0:
-            for key in list(self._hits)[:overflow]:
-                del self._hits[key]
+        while len(self._hits) > self._max_keys:
+            self._hits.popitem(last=False)

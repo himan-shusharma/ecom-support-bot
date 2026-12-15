@@ -108,11 +108,24 @@ class PostgresDatabase:
         return self._replace_closed(connection) if connection.closed else connection
 
     def _replace_closed(self, connection: Any) -> Any:
-        self._discard(connection)
+        # Keeping the count correct matters more than the replacement: one lock
+        # section decides whether a slot exists, so concurrent acquires cannot
+        # both grow the pool past max_size.
         with self._lock:
+            self._created = max(0, self._created - 1)
             if self._closed:
-                raise PoolClosedError("database pool is closed")
-            self._created += 1
+                may_replace = False
+            elif self._created < self._max_size:
+                self._created += 1
+                may_replace = True
+            else:
+                may_replace = False
+        try:
+            connection.close()
+        except Exception:
+            _LOG.debug("closing a dead connection failed", exc_info=True)
+        if not may_replace:
+            raise PoolClosedError("database pool is closed")
         try:
             return self._connector()
         except BaseException:
@@ -132,7 +145,14 @@ class PostgresDatabase:
         if getattr(connection, "closed", False):
             self._discard(connection)
             return
-        self._idle.put(connection)
+        with self._lock:
+            if self._closed:
+                closed = True
+            else:
+                self._idle.put(connection)
+                closed = False
+        if closed:
+            self._discard(connection)
 
     @contextmanager
     def connection(self) -> Iterator[Any]:

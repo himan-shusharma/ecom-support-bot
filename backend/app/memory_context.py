@@ -19,6 +19,8 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 def clean_fact_text(text: object, limit: int = _FACT_LIMIT) -> str:
     """Collapse whitespace, strip control characters, and cap the length."""
     collapsed = " ".join(_CONTROL_CHARS.sub(" ", str(text)).split())
+    # The block is delimited by angle brackets, so fact text must not carry them.
+    collapsed = collapsed.replace("<", "(").replace(">", ")")
     return collapsed[:limit]
 
 

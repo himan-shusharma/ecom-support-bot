@@ -441,19 +441,19 @@ def _handle_message_stream_impl(
 
     import anthropic
 
-    repo = _repo_for_mode("phase4")
-    if hasattr(repo, "tracer"):
-        repo.tracer = trace
-    turn = _prepare_turn(session_id, message, customer_email, conv_store, customer_store)
-    client = anthropic.Anthropic(
-        api_key=settings.anthropic_api_key,
-        timeout=LLM_TIMEOUT_SECONDS,
-        max_retries=2,
-    )
     tool_events: list[ToolEvent] = []
     final_reply = ""
 
     try:
+        repo = _repo_for_mode("phase4")
+        if hasattr(repo, "tracer"):
+            repo.tracer = trace
+        turn = _prepare_turn(session_id, message, customer_email, conv_store, customer_store)
+        client = anthropic.Anthropic(
+            api_key=settings.anthropic_api_key,
+            timeout=LLM_TIMEOUT_SECONDS,
+            max_retries=2,
+        )
         for _round in range(MAX_TOOL_ROUNDS):
             tool_result_blocks: list[dict[str, Any]] = []
             round_text = ""
@@ -542,7 +542,7 @@ def _handle_message_stream_impl(
                 turn.messages.append({"role": "assistant", "content": final_message.content})
 
             if stop_reason != "tool_use":
-                final_reply = round_text or _NO_REPLY
+                final_reply = round_text or final_reply or _NO_REPLY
                 break
             turn.messages.append({"role": "user", "content": tool_result_blocks})
         else:
@@ -750,8 +750,11 @@ def _handle_message_deterministic(
             },
         )
         tool_events.append(ToolEvent("search_knowledge_base", {"query": message}, results))
-        if results and results[0].get("relevance", results[0]["score"]) >= CONFIDENCE_THRESHOLD:
-            top = results[0]
+        top = results[0] if results else None
+        top_relevance = 0.0
+        if top is not None:
+            top_relevance = float(top.get("relevance", top.get("score", 0.0)))
+        if top is not None and top_relevance >= CONFIDENCE_THRESHOLD:
             reply = f"Here's the best answer I found from {top['title']}: {top['content']}"
         else:
             result = create_ticket("Low-confidence support query", message, order_id)

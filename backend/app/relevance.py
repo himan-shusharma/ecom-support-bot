@@ -58,6 +58,6 @@ def attach(results: Iterable[dict[str, Any]], calibrate: Callable[[dict[str, Any
     calibrated: list[dict[str, Any]] = []
     for result in results:
         item = dict(result)
-        item["relevance"] = round(clamp01(calibrate(item)), 4)
+        item["relevance"] = clamp01(calibrate(item))
         calibrated.append(item)
     return calibrated

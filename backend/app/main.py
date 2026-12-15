@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from functools import lru_cache
 from typing import Annotated, Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
@@ -9,18 +10,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .agent import SESSION_MEMORY, handle_compare, handle_message, handle_message_stream
-from .config import get_settings, load_env_file
+from .agent import handle_compare, handle_message, handle_message_stream
+from .config import get_settings
 from .database import get_database
 from .eval_dashboard import render_dashboard
 from .rate_limit import SlidingWindowLimiter
-
-load_env_file()  # entrypoint only; configuration never reads .env on its own
+from .stores import get_conversation_store
 
 _LOG = logging.getLogger(__name__)
 _SETTINGS = get_settings()
 
-app = FastAPI(title="SupportBot API")
+# The interactive docs would otherwise be ungated routes around the API-key boundary.
+app = FastAPI(title="SupportBot API", docs_url=None, redoc_url=None, openapi_url=None)
 
 app.add_middleware(
     CORSMiddleware,
@@ -29,10 +30,19 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 
-_limiter = SlidingWindowLimiter(
-    limit=_SETTINGS.rate_limit_requests,
-    window_seconds=_SETTINGS.rate_limit_window_seconds,
-)
+
+@lru_cache(maxsize=1)
+def get_limiter() -> SlidingWindowLimiter:
+    settings = get_settings()
+    return SlidingWindowLimiter(
+        limit=settings.rate_limit_requests,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
+
+
+def reset_limiter() -> None:
+    get_limiter.cache_clear()
+
 
 _SESSION_ID = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
 _MESSAGE = Field(min_length=1, max_length=8000)
@@ -69,9 +79,16 @@ def require_api_key(authorization: Annotated[str | None, Header()] = None) -> No
         raise HTTPException(status_code=401, detail="unauthorized")
 
 
+def _client_key(request: Request) -> str:
+    """Prefer the forwarded client when a gateway sits in front of the service."""
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if forwarded:
+        return forwarded
+    return request.client.host if request.client else "unknown"
+
+
 def enforce_rate_limit(request: Request) -> None:
-    client = request.client.host if request.client else "unknown"
-    if not _limiter.allow(client):
+    if not get_limiter().allow(_client_key(request)):
         raise HTTPException(status_code=429, detail="too many requests")
 
 
@@ -132,12 +149,7 @@ def run_fact_extraction(session_id: str, customer_email: str) -> None:
     from .stores import get_customer_store
 
     settings = get_settings()
-    raw_messages = SESSION_MEMORY.get(session_id, [])
-    conversation = [
-        {"role": m["role"], "content": m["content"]}
-        for m in raw_messages
-        if isinstance(m.get("content"), str)
-    ]
+    conversation = get_conversation_store().load_turns(session_id)
     if not conversation:
         return
     facts = extract_facts_from_conversation(conversation, api_key=settings.anthropic_api_key)
@@ -164,6 +176,7 @@ def chat(payload: ChatRequest, background_tasks: BackgroundTasks, request: Reque
         payload.message,
         mode=payload.mode,
         customer_email=payload.customer_email,
+        conv_store=get_conversation_store(),
     )
     result["request_id"] = request.state.request_id
     if payload.customer_email:
@@ -183,6 +196,7 @@ def chat_stream(payload: StreamRequest) -> StreamingResponse:
             payload.session_id,
             payload.message,
             customer_email=payload.customer_email,
+            conv_store=get_conversation_store(),
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},

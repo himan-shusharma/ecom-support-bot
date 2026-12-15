@@ -33,7 +33,7 @@ class Settings:
     api_key: str | None = None
     rate_limit_requests: int = 60
     rate_limit_window_seconds: int = 60
-    eval_enabled: bool = True
+    eval_enabled: bool = False
     ticket_log_path: str | None = None
 
     def __post_init__(self) -> None:
@@ -100,7 +100,7 @@ class Settings:
             api_key=optional("SUPPORTBOT_API_KEY"),
             rate_limit_requests=integer("SUPPORTBOT_RATE_LIMIT_REQUESTS", 60),
             rate_limit_window_seconds=integer("SUPPORTBOT_RATE_LIMIT_WINDOW_SECONDS", 60),
-            eval_enabled=flag("SUPPORTBOT_EVAL_ENABLED", True),
+            eval_enabled=flag("SUPPORTBOT_EVAL_ENABLED", False),
             ticket_log_path=optional("SUPPORTBOT_TICKET_LOG"),
         )
 
@@ -109,17 +109,14 @@ def load_env_file(path: str = ".env") -> None:
     """Load a .env file into os.environ. Call this from entrypoints only.
 
     Configuration itself never reads .env: tests and libraries must not pick up
-    whatever credentials happen to be on the machine.
+    whatever credentials happen to be on the machine. Uses python-dotenv so
+    quoting, `export`, and inline comments behave as documented.
     """
-    env_path = Path(path)
-    if not env_path.exists():
+    from dotenv import load_dotenv
+
+    if not Path(path).exists():
         return
-    for line in env_path.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, raw = line.split("=", 1)
-        os.environ.setdefault(key.strip(), raw.strip())
+    load_dotenv(path, override=False)
 
 
 @lru_cache(maxsize=1)
