@@ -10,6 +10,7 @@ from .data_loader import (
     import_orders_to_postgres,
     load_olist_orders,
 )
+from .vectors import to_pgvector
 
 
 def main() -> None:
@@ -161,7 +162,7 @@ def _run_retrieval_comparison(database_url: str, voyage_api_key: str | None) -> 
 
                 if voyage_api_key and query in embeddings_map:
                     emb = embeddings_map[query]
-                    emb_str = "[" + ",".join(str(v) for v in emb) + "]"
+                    emb_str = to_pgvector(emb)
                     cur.execute(hybrid_sql, (query, emb_str))
                     hybrid_row = cur.fetchone()
                     if hybrid_row and hybrid_row[1] >= THRESHOLD:

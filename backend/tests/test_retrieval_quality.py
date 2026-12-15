@@ -19,6 +19,7 @@ import unittest
 from backend.app.data import KNOWLEDGE_BASE
 from backend.app.relevance import CONFIDENCE_THRESHOLD
 from backend.app.repository import InMemoryRepository
+from backend.app.vectors import cosine_similarity
 from backend.tests.env_helpers import read_env as _read_env
 
 SEMANTIC_QUERIES = [
@@ -299,14 +300,6 @@ class EmbeddingQualityTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls._key = _voyage_key()
 
-    def _cosine(self, a: list[float], b: list[float]) -> float:
-        import math
-
-        dot = sum(x * y for x, y in zip(a, b))
-        na = math.sqrt(sum(x * x for x in a))
-        nb = math.sqrt(sum(x * x for x in b))
-        return dot / (na * nb) if na and nb else 0.0
-
     def test_semantically_similar_pairs_score_above_floor(self) -> None:
         from backend.app.data_loader import embed_queries
 
@@ -321,7 +314,7 @@ class EmbeddingQualityTest(unittest.TestCase):
         for a, b in pairs:
             with self.subTest(pair=(a, b)):
                 vecs = embed_queries([a, b], api_key=self._key)
-                sim = self._cosine(vecs[0], vecs[1])
+                sim = cosine_similarity(vecs[0], vecs[1])
                 self.assertGreaterEqual(
                     sim,
                     FLOOR,
@@ -338,7 +331,7 @@ class EmbeddingQualityTest(unittest.TestCase):
         for a, b in pairs:
             with self.subTest(pair=(a, b)):
                 vecs = embed_queries([a, b], api_key=self._key)
-                sim = self._cosine(vecs[0], vecs[1])
+                sim = cosine_similarity(vecs[0], vecs[1])
                 self.assertLessEqual(
                     sim,
                     0.75,

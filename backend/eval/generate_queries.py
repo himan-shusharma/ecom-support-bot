@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import sys
 from pathlib import Path
 from typing import Any
+
+from backend.app.vectors import cosine_similarity
 
 EVAL_DIR = Path(__file__).parent
 DEFAULT_OUTPUT = EVAL_DIR / "queries_synthetic.json"
@@ -75,13 +76,6 @@ def generate_queries_for_doc(doc: dict[str, Any], client: Any) -> list[dict[str,
         return []
 
 
-def _cosine(a: list[float], b: list[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b))
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(x * x for x in b))
-    return dot / (na * nb) if na and nb else 0.0
-
-
 def deduplicate_by_embedding(
     queries: list[dict[str, Any]], threshold: float = 0.92
 ) -> list[dict[str, Any]]:
@@ -99,7 +93,7 @@ def deduplicate_by_embedding(
             out = {k: v for k, v in item.items() if k != "embedding"}
             kept.append(out)
             continue
-        is_dup = any(_cosine(emb, existing) >= threshold for existing in kept_embeddings)
+        is_dup = any(cosine_similarity(emb, existing) >= threshold for existing in kept_embeddings)
         if not is_dup:
             kept_embeddings.append(emb)
             out = {k: v for k, v in item.items() if k != "embedding"}

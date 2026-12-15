@@ -22,6 +22,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from backend.app.vectors import cosine_similarity
+
 EVAL_DIR = Path(__file__).parent
 QUERIES_PATH = EVAL_DIR / "queries.json"
 RESULTS_DIR = EVAL_DIR / "results"
@@ -235,18 +237,12 @@ def _context_relevance(
     if query_embedding is None or not retrieved:
         return None
 
-    def cosine(a: list[float], b: list[float]) -> float:
-        dot = sum(x * y for x, y in zip(a, b))
-        na = math.sqrt(sum(x * x for x in a))
-        nb = math.sqrt(sum(x * x for x in b))
-        return dot / (na * nb) if na and nb else 0.0
-
     scores = []
     for r in retrieved:
         key = r.get("content", "")[:80]
         emb = chunk_embeddings.get(key)
         if emb:
-            scores.append(cosine(query_embedding, emb))
+            scores.append(cosine_similarity(query_embedding, emb))
     return sum(scores) / len(scores) if scores else 0.0
 
 
@@ -501,10 +497,7 @@ def compute_context_relevance(query: str, chunk_text: str, api_key: str) -> floa
 
         q_vec = embed_queries([query], api_key=api_key)[0]
         c_vec = embed_texts([chunk_text], api_key=api_key)[0]
-        dot = sum(x * y for x, y in zip(q_vec, c_vec))
-        na = math.sqrt(sum(x * x for x in q_vec))
-        nb = math.sqrt(sum(x * x for x in c_vec))
-        return dot / (na * nb) if na and nb else 0.0
+        return cosine_similarity(q_vec, c_vec)
     except Exception:
         return None
 

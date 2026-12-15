@@ -10,6 +10,7 @@ from .data import KNOWLEDGE_BASE, ORDERS
 from .database import Database, get_database
 from .relevance import attach, clamp01, from_keyword, from_rrf, from_ts_rank
 from .text import query_terms
+from .vectors import to_pgvector
 
 
 class Repository(Protocol):
@@ -219,7 +220,7 @@ class PostgresRepository:
 
         try:
             embedding = embed_query(query_text, api_key=self.voyage_api_key)
-            emb = "[" + ",".join(str(v) for v in embedding) + "]"
+            emb = to_pgvector(embedding)
             sql = """
                 select kd.id, kd.title, kd.category, kc.chunk_text,
                        (1 - (kc.embedding <=> %(emb)s::vector)) as score
@@ -378,7 +379,7 @@ class PostgresRepository:
                 r["degraded"] = "embed_query_failed"
             return results
 
-        embedding_str = "[" + ",".join(str(v) for v in query_embedding) + "]"
+        embedding_str = to_pgvector(query_embedding)
 
         # Hybrid: 30% full-text rank + 70% cosine similarity
         sql = """
