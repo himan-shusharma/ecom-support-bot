@@ -17,7 +17,8 @@ import os
 import unittest
 
 from backend.app.data import KNOWLEDGE_BASE
-from backend.app.repository import HYBRID_CONFIDENCE_THRESHOLD, InMemoryRepository
+from backend.app.relevance import CONFIDENCE_THRESHOLD
+from backend.app.repository import InMemoryRepository
 from backend.tests.env_helpers import read_env as _read_env
 
 SEMANTIC_QUERIES = [
@@ -189,7 +190,7 @@ class HybridSearchQualityTest(unittest.TestCase):
         )
 
     def test_unrelated_queries_score_below_confidence_threshold(self) -> None:
-        threshold = HYBRID_CONFIDENCE_THRESHOLD
+        threshold = CONFIDENCE_THRESHOLD
         for query in UNRELATED_QUERIES:
             with self.subTest(query=query):
                 _, score = self._hybrid_score_for(query)
@@ -415,7 +416,7 @@ class FalsePositiveRetrievalTest(unittest.TestCase):
     direct Postgres SQL to avoid per-test API calls.
     """
 
-    CONFIDENCE_THRESHOLD = HYBRID_CONFIDENCE_THRESHOLD
+    CONFIDENCE_THRESHOLD = CONFIDENCE_THRESHOLD
     _embeddings: dict[str, list[float]] = {}
     _db_url: str = ""
 

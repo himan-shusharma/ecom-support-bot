@@ -8,8 +8,8 @@ from typing import Any, Protocol
 from .config import get_settings
 from .data import KNOWLEDGE_BASE, ORDERS
 from .database import Database, get_database
-
-HYBRID_CONFIDENCE_THRESHOLD = 0.30
+from .relevance import attach, clamp01, from_keyword, from_rrf, from_ts_rank
+from .text import query_terms
 
 
 class Repository(Protocol):
@@ -24,56 +24,31 @@ class InMemoryRepository:
     knowledge_documents: list[dict[str, Any]]
 
     def get_order(self, order_id: str) -> dict[str, Any] | None:
-        return self.orders.get(order_id)
+        order = self.orders.get(order_id)
+        return dict(order) if order else None
 
     def search_knowledge(self, query: str, k: int | None = None) -> list[dict[str, Any]]:
-        import re
-
-        stop_words = {
-            "a",
-            "an",
-            "and",
-            "are",
-            "can",
-            "do",
-            "does",
-            "for",
-            "have",
-            "how",
-            "i",
-            "is",
-            "it",
-            "my",
-            "of",
-            "or",
-            "the",
-            "to",
-            "what",
-            "when",
-            "where",
-            "why",
-            "you",
-        }
-        query_words = {
-            token for token in re.findall(r"[a-z0-9]+", query.lower()) if token not in stop_words
-        }
+        terms = query_terms(query)
         ranked = []
         for doc in self.knowledge_documents:
-            haystack_tokens = set(
-                re.findall(r"[a-z0-9]+", f"{doc['title']} {doc['content']}".lower())
-            )
-            score = sum(1 for word in query_words if word in haystack_tokens)
-            if score:
+            haystack = query_terms(f"{doc['title']} {doc['content']}")
+            matched = len(terms & haystack)
+            if matched:
                 ranked.append(
                     {
                         "id": doc["id"],
                         "title": doc["title"],
                         "category": doc["category"],
-                        "score": score,
+                        "score": matched,
                         "content": doc["content"],
                     }
                 )
-        return sorted(ranked, key=lambda item: item["score"], reverse=True)[: k or 3]
+        ranked.sort(key=lambda item: -item["score"])  # stable: document order breaks ties
+        calibrated = attach(
+            ranked[: k or 3],
+            lambda item: from_keyword(item["score"], len(terms)),
+        )
+        return calibrated
 
 
 def rewrite_query(query: str, api_key: str) -> str:
@@ -290,6 +265,10 @@ class PostgresRepository:
         sparse = self._sparse_search(query_text, k=k)
         dense = self._dense_search(query_text, k=k)
         fused = self._rrf_fuse(sparse, dense, k=self.rrf_k)
+        fused = attach(
+            fused,
+            lambda item: from_rrf(item.get("fused_score", item.get("score", 0.0)), k=self.rrf_k),
+        )
         if self.tracer:
             self.tracer.observe(
                 "fusion",
@@ -367,7 +346,7 @@ class PostgresRepository:
             return self.fallback.search_knowledge(query_text, k=k)
         if not rows:
             return []
-        return [
+        results = [
             {
                 "id": row[0],
                 "title": row[1],
@@ -377,6 +356,7 @@ class PostgresRepository:
             }
             for row in rows
         ][:k]
+        return attach(results, lambda item: from_ts_rank(item["score"]))
 
     def _hybrid_search(self, query_text: str, k: int = 3) -> list[dict[str, Any]]:
         import logging
@@ -437,7 +417,7 @@ class PostgresRepository:
             for r in results:
                 r["degraded"] = "hybrid_no_rows"
             return results
-        return [
+        results = [
             {
                 "id": row[0],
                 "title": row[1],
@@ -447,6 +427,7 @@ class PostgresRepository:
             }
             for row in rows
         ][:k]
+        return attach(results, lambda item: clamp01(item["score"]))
 
     def _rerank(
         self, query_text: str, results: list[dict[str, Any]], k: int = 3
@@ -462,6 +443,7 @@ class PostgresRepository:
             for item in reranked.results:
                 r = dict(results[item.index])
                 r["score"] = float(item.relevance_score)
+                r["relevance"] = round(clamp01(item.relevance_score), 4)
                 r["reranked"] = True
                 reranked_results.append(r)
             if self.tracer:

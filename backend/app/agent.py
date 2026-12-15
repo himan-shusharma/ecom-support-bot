@@ -18,8 +18,8 @@ from .database import get_database
 from .memory_context import build_customer_context, build_system_prompt
 from .prompts import SYSTEM_PROMPT
 from .refund_policy import decide_refund
+from .relevance import CONFIDENCE_THRESHOLD, SOURCE_THRESHOLD
 from .repository import (
-    HYBRID_CONFIDENCE_THRESHOLD,
     InMemoryRepository,
     PostgresRepository,
     get_repository,
@@ -598,8 +598,8 @@ def handle_message_stream(
 def _extract_sources(tool_events: list[ToolEvent]) -> list[dict[str, Any]]:
     """Collect unique cited sources from search_knowledge_base tool results.
 
-    Returns list of {title, category, score} dicts, sorted by score desc.
-    Sources with score < 0.15 are suppressed (too weak to cite confidently).
+    Returns {id, title, category, relevance} dicts sorted by relevance. Sources
+    below SOURCE_THRESHOLD are suppressed: too weak to cite confidently.
     """
     seen: set[str] = set()
     sources: list[dict[str, Any]] = []
@@ -609,18 +609,19 @@ def _extract_sources(tool_events: list[ToolEvent]) -> list[dict[str, Any]]:
         results = evt.output if isinstance(evt.output, list) else []
         for r in results:
             title = r.get("title", "")
-            score = float(r.get("score", 0))
-            if score < 0.15 or title in seen:
+            relevance = float(r.get("relevance", 0.0))
+            if relevance < SOURCE_THRESHOLD or title in seen:
                 continue
             seen.add(title)
             sources.append(
                 {
+                    "id": r.get("id", ""),
                     "title": title,
                     "category": r.get("category", ""),
-                    "score": round(score, 4),
+                    "relevance": round(relevance, 4),
                 }
             )
-    return sorted(sources, key=lambda s: s["score"], reverse=True)
+    return sorted(sources, key=lambda s: s["relevance"], reverse=True)
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -751,10 +752,8 @@ def _handle_message_deterministic(
                 "degraded": not results,
             },
         )
-        tool_events.append(
-            ToolEvent("search_knowledge_base", {"query": message}, {"matches": results})
-        )
-        if results and results[0]["score"] >= HYBRID_CONFIDENCE_THRESHOLD:
+        tool_events.append(ToolEvent("search_knowledge_base", {"query": message}, results))
+        if results and results[0].get("relevance", results[0]["score"]) >= CONFIDENCE_THRESHOLD:
             top = results[0]
             reply = f"Here's the best answer I found from {top['title']}: {top['content']}"
         else:

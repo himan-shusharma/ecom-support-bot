@@ -139,9 +139,8 @@ def _run_retrieval_comparison(database_url: str, voyage_api_key: str | None) -> 
         order by score desc limit 1
     """
 
-    from .repository import HYBRID_CONFIDENCE_THRESHOLD
+    from .relevance import CONFIDENCE_THRESHOLD as THRESHOLD
 
-    THRESHOLD = HYBRID_CONFIDENCE_THRESHOLD
     header = f"{'Query':<48}  {'FTS result':<26}  {'Hybrid result':<26}  Correct?"
     print(header)
     print("-" * len(header))
