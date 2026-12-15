@@ -15,8 +15,20 @@ from __future__ import annotations
 
 import os
 import signal
+import sys
 
 # Must happen at import time: test modules evaluate skipUnless() at import.
+# Drop every key a developer's shell or .env could have supplied, not a known list.
+for _key in list(os.environ):
+    if _key.startswith("SUPPORTBOT_") or _key in {
+        "DATABASE_URL",
+        "VOYAGE_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "LANGFUSE_PUBLIC_KEY",
+        "LANGFUSE_SECRET_KEY",
+    }:
+        del os.environ[_key]
+
 os.environ["SUPPORTBOT_TEST_OFFLINE"] = "1"
 os.environ["SUPPORTBOT_DATA_BACKEND"] = "memory"
 os.environ["DATABASE_URL"] = ""
@@ -46,6 +58,7 @@ def pytest_runtest_setup(item) -> None:  # noqa: ANN001, ARG001
 
 
 def pytest_runtest_teardown(item, nextitem) -> None:  # noqa: ANN001, ARG001
+    from backend.app import agent, repository
     from backend.app.config import reset_settings
     from backend.app.database import reset_database
     from backend.app.stores import reset_stores
@@ -53,6 +66,12 @@ def pytest_runtest_teardown(item, nextitem) -> None:  # noqa: ANN001, ARG001
 
     if hasattr(signal, "SIGALRM"):
         signal.alarm(0)
+    agent._keyword_repository.cache_clear()
+    agent._fulltext_repository.cache_clear()
+    repository.get_repository.cache_clear()
+    main_module = sys.modules.get("backend.app.main")
+    if main_module is not None:
+        main_module.reset_limiter()
     reset_stores()
     reset_ticket_sink()
     reset_database()

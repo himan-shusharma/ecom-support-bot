@@ -52,7 +52,12 @@ def test_request_id_is_echoed_and_generated() -> None:
 
 
 def test_api_key_boundary_when_configured() -> None:
-    with patch("backend.app.main.get_settings", return_value=MagicMock(api_key="secret")):
+    with patch(
+        "backend.app.main.get_settings",
+        return_value=MagicMock(
+            api_key="secret", rate_limit_requests=60, rate_limit_window_seconds=60
+        ),
+    ):
         assert client.post("/api/chat", json=chat_payload).status_code == 401
         assert (
             client.post(
@@ -91,7 +96,13 @@ def test_memory_eval_is_post_only() -> None:
 
 def test_eval_is_hidden_when_disabled() -> None:
     with patch(
-        "backend.app.main.get_settings", return_value=MagicMock(api_key=None, eval_enabled=False)
+        "backend.app.main.get_settings",
+        return_value=MagicMock(
+            api_key=None,
+            eval_enabled=False,
+            rate_limit_requests=60,
+            rate_limit_window_seconds=60,
+        ),
     ):
         assert client.get("/eval").status_code == 404
 
@@ -124,4 +135,4 @@ def test_limiter_keeps_its_key_map_bounded() -> None:
     for index in range(50):
         clock.now = index
         limiter.allow(f"key-{index}")
-    assert len(limiter._hits) <= 6
+    assert limiter.active_keys <= 5

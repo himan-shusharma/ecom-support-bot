@@ -139,6 +139,23 @@ class AgentControlTests(unittest.TestCase):
         sources = _extract_sources(events)
 
         self.assertEqual([s["title"] for s in sources], ["Shipping policy", "Refund policy"])
+        # The API contract consumed by the frontend: no raw score field.
+        self.assertEqual(set(sources[0]), {"id", "title", "category", "relevance"})
+        self.assertGreaterEqual(sources[0]["relevance"], sources[1]["relevance"])
+
+    def test_done_payload_carries_sources_and_customer_state(self) -> None:
+        result = {
+            "session_id": "s",
+            "tool_events": [],
+            "sources": [{"id": "d", "title": "T", "category": "c", "relevance": 0.5}],
+            "returning_customer": True,
+        }
+
+        payload = agent._done_payload(result)
+
+        self.assertEqual(payload["sources"], result["sources"])
+        self.assertTrue(payload["returning_customer"])
+        self.assertEqual(payload["tool_count"], 0)
 
 
 if __name__ == "__main__":

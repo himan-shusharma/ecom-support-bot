@@ -114,6 +114,25 @@ def test_closed_connection_is_replaced_on_acquire() -> None:
     assert len(connector.created) == 2
 
 
+def test_release_after_close_does_not_leak() -> None:
+    pool, connector = make_pool()
+    with pool.connection() as connection:
+        pool.close()
+    assert pool.size == 0
+    assert connection.close_calls == 1
+
+
+def test_replacing_closed_connections_keeps_the_cap() -> None:
+    pool, connector = make_pool(max_size=1)
+    with pool.connection() as connection:
+        pass
+    connection.closed = True
+    with pool.connection():
+        pass
+    assert pool.size == 1
+    assert len(connector.created) == 2
+
+
 def test_close_rejects_new_connections() -> None:
     pool, _ = make_pool()
     with pool.connection():
