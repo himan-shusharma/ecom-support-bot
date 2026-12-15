@@ -1,0 +1,143 @@
+"""Pool behaviour, tested through the Database interface with a fake connector."""
+
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+
+from backend.app.database import PoolClosedError, PoolExhaustedError, PostgresDatabase
+
+
+class FakeConnection:
+    def __init__(self) -> None:
+        self.closed = False
+        self.commits = 0
+        self.rollbacks = 0
+        self.close_calls = 0
+        self.fail_rollback = False
+
+    def commit(self) -> None:
+        self.commits += 1
+
+    def rollback(self) -> None:
+        self.rollbacks += 1
+        if self.fail_rollback:
+            raise RuntimeError("connection is broken")
+
+    def close(self) -> None:
+        self.closed = True
+        self.close_calls += 1
+
+
+class Connector:
+    def __init__(self) -> None:
+        self.created: list[FakeConnection] = []
+
+    def __call__(self) -> FakeConnection:
+        connection = FakeConnection()
+        self.created.append(connection)
+        return connection
+
+
+def make_pool(max_size: int = 2, acquire_timeout: float = 0.05) -> tuple[PostgresDatabase, Connector]:
+    connector = Connector()
+    pool = PostgresDatabase(
+        "postgresql://unused", max_size=max_size, acquire_timeout=acquire_timeout, connector=connector
+    )
+    return pool, connector
+
+
+def test_connection_is_reused_after_release() -> None:
+    pool, connector = make_pool()
+    with pool.connection() as first:
+        pass
+    with pool.connection() as second:
+        pass
+    assert first is second
+    assert len(connector.created) == 1
+    assert first.commits == 2
+
+
+def test_pool_grows_to_max_size_and_then_blocks() -> None:
+    pool, connector = make_pool(max_size=2)
+    held = []
+    with pool.connection() as a:
+        held.append(a)
+        with pool.connection() as b:
+            held.append(b)
+            with pytest.raises(PoolExhaustedError):
+                with pool.connection():
+                    pass
+    assert len(connector.created) == 2
+
+
+def test_failure_rolls_back_and_keeps_the_connection() -> None:
+    pool, connector = make_pool()
+    with pytest.raises(ValueError):
+        with pool.connection():
+            raise ValueError("boom")
+    with pool.connection() as connection:
+        pass
+    assert connection is connector.created[0]
+    assert connection.rollbacks == 1
+    assert connection.commits == 1
+
+
+def test_broken_connection_is_discarded() -> None:
+    pool, connector = make_pool()
+    with pytest.raises(RuntimeError):
+        with pool.connection() as connection:
+            connection.fail_rollback = True
+            raise ValueError("boom")
+    assert connector.created[0].close_calls == 1
+    assert pool.size == 0
+    with pool.connection() as replacement:
+        pass
+    assert replacement is connector.created[1]
+
+
+def test_closed_connection_is_replaced_on_acquire() -> None:
+    pool, connector = make_pool()
+    with pool.connection() as connection:
+        pass
+    connection.closed = True
+    with pool.connection() as replacement:
+        pass
+    assert replacement is not connection
+    assert len(connector.created) == 2
+
+
+def test_close_rejects_new_connections() -> None:
+    pool, _ = make_pool()
+    with pool.connection():
+        pass
+    pool.close()
+    with pytest.raises(PoolClosedError):
+        with pool.connection():
+            pass
+
+
+def test_concurrent_holders_never_exceed_max_size() -> None:
+    pool, _ = make_pool(max_size=3, acquire_timeout=1.0)
+    in_use = 0
+    peak = 0
+    lock = threading.Lock()
+
+    def worker() -> None:
+        nonlocal in_use, peak
+        with pool.connection():
+            with lock:
+                in_use += 1
+                peak = max(peak, in_use)
+            time.sleep(0.01)
+            with lock:
+                in_use -= 1
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert peak <= 3
