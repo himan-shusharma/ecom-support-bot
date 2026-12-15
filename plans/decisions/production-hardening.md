@@ -22,9 +22,9 @@ failure first, then fix it, then publish the difference.
 
 | Symptom | Measurement |
 |---|---|
-| Full suite, ambient `.env` present | 390 passed, 15 skipped, ~2s (was: hang) |
+| Full suite, ambient `.env` present | 409 passed, 15 skipped, ~2.5s (was: hang) |
 | Per-test blocking | Watchdog fails a single test after 60s instead of hanging the run |
-| Durable stores | Selected from settings; both use the shared pool |
+| Durable stores | Selected from settings and injected into the API; both use the shared pool |
 | Pool | Bounded, tested for reuse, exhaustion, discard-on-failure, and concurrency |
 | Agent loop | Capped at `MAX_TOOL_ROUNDS`, with a hand-off reply |
 | Retrieval | Every adapter returns `relevance` in `[0,1]`; native value kept as `score` |
@@ -61,6 +61,28 @@ worker thread, so Anthropic and Postgres calls cannot freeze other requests.
 - An optional shared-secret API key gates every non-health route; a gateway owns real identity.
 - CORS comes from configuration.
 - A per-worker sliding-window limiter is a guard, not a global quota.
+
+## Adversarial review
+
+An independent reviewer was asked to falsify this work. It found, and this pass fixed:
+
+- The frontend still read `sources[].score`, which no longer exists (it now reads
+  `relevance`, with a fallback). A source-shape contract test was added.
+- `get_conversation_store()` had no production caller, so history still vanished on restart.
+  It is now injected into both chat routes, and fact extraction reads the store.
+- Relevance calibration was tested only on the pure helpers. Adapter-level tests now drive each
+  adapter, so deleting a calibration call fails.
+- `_prepare_turn` ran outside the stream's `try`, so store failures escaped as raw exceptions.
+- Test isolation was key-specific. `main` no longer loads `.env` at import; conftest clears every
+  `SUPPORTBOT_*` key, verified by running the suite with a hostile `SUPPORTBOT_API_KEY` set.
+- `/docs`, `/redoc`, and `/openapi.json` were ungated routes around the key boundary. They are
+  disabled.
+- Eval pages were open by default. `SUPPORTBOT_EVAL_ENABLED` now defaults to false.
+- The limiter shared one bucket behind a gateway and its eviction was not LRU. It now honours
+  `X-Forwarded-For` and evicts least-recently-used keys.
+- The pool could exceed its cap while replacing a dead connection, and could release into a
+  closed pool. Both are fixed and covered.
+- A stored fact could close the `<customer_context>` delimiter. Angle brackets are stripped.
 
 ## Deliberately not done
 

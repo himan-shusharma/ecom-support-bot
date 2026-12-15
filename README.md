@@ -61,7 +61,7 @@ The request shows:
 | Chat UI | Streams tokens, tool activity, and sources over SSE |
 | Customer memory | Stores orders and facts in Postgres with a 90-day fact TTL |
 | Tests | Retrieval, agent, unsafe request, synthetic, end-to-end, API contract, and control checks |
-| Results page | Available at `GET /eval`; memory results at `POST /eval/memory` |
+| Results page | `GET /eval` and `POST /eval/memory`, only when `SUPPORTBOT_EVAL_ENABLED=true` |
 | CI | Checks saved retrieval and unsafe request baselines |
 | Tracing | Optional Langfuse traces for live runs |
 
@@ -80,8 +80,11 @@ The request shows:
 
 ```bash
 pip install -r backend/requirements.txt
-uvicorn backend.app.main:app --reload
+uvicorn backend.app.main:app --reload --env-file .env
 ```
+
+`--env-file` is optional; without it the process uses the ambient environment and
+falls back to in-memory data and deterministic routing.
 
 Run tests:
 
