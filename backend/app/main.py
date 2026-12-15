@@ -6,7 +6,10 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
 from .agent import SESSION_MEMORY, handle_compare, handle_message, handle_message_stream
+from .config import load_env_file
 from .eval_dashboard import render_dashboard
+
+load_env_file()  # entrypoint only; configuration never reads .env on its own
 
 app = FastAPI(title="SupportBot API")
 

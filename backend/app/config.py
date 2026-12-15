@@ -2,74 +2,113 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
+
+_DATA_BACKENDS = {"memory", "postgres"}
+_RETRIEVAL_MODES = {"weighted", "rrf"}
 
 
 @dataclass(frozen=True)
 class Settings:
-    data_backend: str
-    database_url: str | None
-    olist_dataset_dir: str | None
-    voyage_api_key: str | None
-    anthropic_api_key: str | None
-    enable_reranking: bool
-    retrieval_candidate_depth: int
-    retrieval_final_depth: int
-    retrieval_mode: str
-    trace_enabled: bool
-    langfuse_public_key: str | None
-    langfuse_secret_key: str | None
-    langfuse_host: str
+    """Validated runtime configuration.
+
+    Constructed once per process by get_settings(). Tests construct it directly
+    or clear the cache, so no test ever depends on the machine's ambient state.
+    """
+
+    data_backend: str = "memory"
+    database_url: str | None = None
+    olist_dataset_dir: str | None = None
+    voyage_api_key: str | None = None
+    anthropic_api_key: str | None = None
+    enable_reranking: bool = False
+    retrieval_candidate_depth: int = 20
+    retrieval_final_depth: int = 3
+    retrieval_mode: str = "weighted"
+    trace_enabled: bool = True
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: str | None = None
+    langfuse_host: str = "https://cloud.langfuse.com"
+
+    def __post_init__(self) -> None:
+        if self.data_backend not in _DATA_BACKENDS:
+            raise ValueError(
+                f"SUPPORTBOT_DATA_BACKEND must be one of {sorted(_DATA_BACKENDS)}, "
+                f"got {self.data_backend!r}"
+            )
+        if self.data_backend == "postgres" and not self.database_url:
+            raise ValueError("SUPPORTBOT_DATA_BACKEND=postgres requires DATABASE_URL")
+        if self.retrieval_mode not in _RETRIEVAL_MODES:
+            raise ValueError(
+                f"SUPPORTBOT_RETRIEVAL_MODE must be one of {sorted(_RETRIEVAL_MODES)}, "
+                f"got {self.retrieval_mode!r}"
+            )
+        if self.retrieval_candidate_depth < 1 or self.retrieval_final_depth < 1:
+            raise ValueError("retrieval depths must be positive")
+        if self.retrieval_final_depth > self.retrieval_candidate_depth:
+            raise ValueError("retrieval_final_depth must not exceed retrieval_candidate_depth")
+
+    @classmethod
+    def from_env(cls, env: dict[str, str]) -> Settings:
+        def value(name: str, default: str = "") -> str:
+            return env.get(name, default).strip()
+
+        def optional(name: str) -> str | None:
+            raw = value(name)
+            return raw or None
+
+        def flag(name: str, default: bool) -> bool:
+            return value(name, str(default)).lower() in {"1", "true", "yes", "on"}
+
+        def integer(name: str, default: int) -> int:
+            raw = value(name)
+            if not raw:
+                return default
+            try:
+                return int(raw)
+            except ValueError as exc:
+                raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
+
+        return cls(
+            data_backend=value("SUPPORTBOT_DATA_BACKEND", "memory").lower(),
+            database_url=optional("DATABASE_URL"),
+            olist_dataset_dir=optional("OLIST_DATASET_DIR"),
+            voyage_api_key=optional("VOYAGE_API_KEY"),
+            anthropic_api_key=optional("ANTHROPIC_API_KEY"),
+            enable_reranking=flag("SUPPORTBOT_ENABLE_RERANKING", False),
+            retrieval_candidate_depth=integer("SUPPORTBOT_RETRIEVAL_CANDIDATE_DEPTH", 20),
+            retrieval_final_depth=integer("SUPPORTBOT_RETRIEVAL_FINAL_DEPTH", 3),
+            retrieval_mode=value("SUPPORTBOT_RETRIEVAL_MODE", "weighted").lower(),
+            trace_enabled=flag("SUPPORTBOT_TRACE_ENABLED", True),
+            langfuse_public_key=optional("LANGFUSE_PUBLIC_KEY"),
+            langfuse_secret_key=optional("LANGFUSE_SECRET_KEY"),
+            langfuse_host=value("LANGFUSE_HOST", "https://cloud.langfuse.com"),
+        )
 
 
-def _read_env_file() -> dict[str, str]:
-    env_path = Path(".env")
+def load_env_file(path: str = ".env") -> None:
+    """Load a .env file into os.environ. Call this from entrypoints only.
+
+    Configuration itself never reads .env: tests and libraries must not pick up
+    whatever credentials happen to be on the machine.
+    """
+    env_path = Path(path)
     if not env_path.exists():
-        return {}
-
-    values: dict[str, str] = {}
+        return
     for line in env_path.read_text().splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
-        key, value = line.split("=", 1)
-        values[key] = value
-    return values
+        key, raw = line.split("=", 1)
+        os.environ.setdefault(key.strip(), raw.strip())
 
 
+@lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    env_values = _read_env_file()
+    return Settings.from_env(dict(os.environ))
 
-    def env_value(name: str, default: str) -> str:
-        return os.getenv(name, env_values.get(name, default))
 
-    def env_bool(name: str, default: bool) -> bool:
-        return env_value(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
-
-    def env_int(name: str, default: int) -> int:
-        try:
-            return max(1, int(env_value(name, str(default))))
-        except ValueError:
-            return default
-
-    return Settings(
-        data_backend=os.getenv(
-            "SUPPORTBOT_DATA_BACKEND",
-            env_values.get("SUPPORTBOT_DATA_BACKEND", "memory"),
-        ),
-        database_url=os.getenv("DATABASE_URL", env_values.get("DATABASE_URL")),
-        olist_dataset_dir=os.getenv(
-            "OLIST_DATASET_DIR",
-            env_values.get("OLIST_DATASET_DIR"),
-        ),
-        voyage_api_key=os.getenv("VOYAGE_API_KEY", env_values.get("VOYAGE_API_KEY")),
-        anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", env_values.get("ANTHROPIC_API_KEY")),
-        enable_reranking=env_bool("SUPPORTBOT_ENABLE_RERANKING", False),
-        retrieval_candidate_depth=env_int("SUPPORTBOT_RETRIEVAL_CANDIDATE_DEPTH", 20),
-        retrieval_final_depth=env_int("SUPPORTBOT_RETRIEVAL_FINAL_DEPTH", 3),
-        retrieval_mode=env_value("SUPPORTBOT_RETRIEVAL_MODE", "weighted"),
-        trace_enabled=env_bool("SUPPORTBOT_TRACE_ENABLED", True),
-        langfuse_public_key=os.getenv("LANGFUSE_PUBLIC_KEY", env_values.get("LANGFUSE_PUBLIC_KEY")),
-        langfuse_secret_key=os.getenv("LANGFUSE_SECRET_KEY", env_values.get("LANGFUSE_SECRET_KEY")),
-        langfuse_host=env_value("LANGFUSE_HOST", "https://cloud.langfuse.com"),
-    )
+def reset_settings() -> None:
+    """Drop the cached settings. Tests use it between cases."""
+    get_settings.cache_clear()

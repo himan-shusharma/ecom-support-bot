@@ -34,11 +34,17 @@ def _timeout(signum, frame):  # noqa: ANN001, ARG001
 
 
 def pytest_runtest_setup(item) -> None:  # noqa: ANN001, ARG001
+    from backend.app.config import reset_settings
+
+    reset_settings()
     if hasattr(signal, "SIGALRM"):
         signal.signal(signal.SIGALRM, _timeout)
         signal.alarm(_TIMEOUT_SECONDS)
 
 
 def pytest_runtest_teardown(item, nextitem) -> None:  # noqa: ANN001, ARG001
+    from backend.app.config import reset_settings
+
     if hasattr(signal, "SIGALRM"):
         signal.alarm(0)
+    reset_settings()

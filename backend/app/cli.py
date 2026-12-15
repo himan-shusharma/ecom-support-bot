@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
+import os
 
+from .config import load_env_file
 from .data_loader import (
     export_orders_csv,
     import_knowledge_to_postgres,
@@ -44,6 +45,7 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+    load_env_file()
 
     if args.command == "summarize-olist":
         rows = load_olist_orders(dataset_dir=args.dataset_dir, limit=args.limit)
@@ -96,17 +98,8 @@ def main() -> None:
 
 
 def _load_env_value(key: str) -> str | None:
-    env_path = Path(".env")
-    if not env_path.exists():
-        return None
-    for line in env_path.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, value = line.split("=", 1)
-        if k == key and value:
-            return value
-    return None
+    """Read a value after load_env_file() has populated the environment."""
+    return os.environ.get(key) or None
 
 
 def _load_database_url_from_env() -> str:
