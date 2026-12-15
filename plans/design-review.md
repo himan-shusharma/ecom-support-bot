@@ -6,31 +6,31 @@ Date: 2026-12-15
 This review uses the deep-module vocabulary: **module**, **interface**, **implementation**,
 **depth**, **seam**, **adapter**, **leverage**, **locality**. The question for each part of the
 system is the same. How much behaviour does a caller, or a test, get for each unit of interface
-that they must learn? Is the seam in a place that earns it?
+that they must learn? Is the seam in a useful place?
 
 ## Verdict
 
 The AI layer is deep and well evaluated. Retrieval, ranking, tracing, and the eval harness are the
-strongest parts of the repository. The decision records show good engineering judgment.
+most developed parts of the repository. The decision records give the reason for each choice.
 
-The application shell around the AI layer is shallow in the worst way. The public interface
+The application shell around the AI layer is shallow. The public interface
 (`handle_message`) is small. The module below it was 748 lines. That module mixed tool schemas,
 tool bodies, storage selection, conversation persistence, customer context assembly, two copies of
 the model loop, SSE encoding, and a deterministic router. Most production controls were missing
 or leaked to the caller: timeouts, budgets, error boundaries, auth, and pooling.
 
-The redesign is not a rewrite of the AI work. Keep the deep cores. Cut the seams in the right
-places. Delete the historical scaffolding that sits on the public interface.
+The redesign keeps the AI work. Keep the deep cores. Cut the seams in the right places. Delete
+the historical scaffolding that sits on the public interface.
 
 ## Current module map
 
 | Module | Interface | Implementation | Depth verdict |
 |---|---|---|---|
-| `app/agent.py` | 4 public functions | ~750 lines, 8 responsibilities | **Shallow in the harmful sense.** One interface hides a tangle, not a concept |
-| `app/repository.py` | `Repository`, 2 methods | 500 lines: SQL, fusion, rerank, fallback | **Deep but too wide.** Two unrelated capabilities behind one protocol |
-| `app/tracing.py` | `begin_trace`, `observe`, `finish_trace` | 219 lines, 4 adapters, fail-open | **Deep.** The best-shaped module in the app |
+| `app/agent.py` | 4 public functions | ~750 lines, 8 responsibilities | **Shallow.** The interface is small, but it hides many unrelated responsibilities |
+| `app/repository.py` | `Repository`, 2 methods | 500 lines: SQL, fusion, rerank, fallback | **Deep but too wide.** Two unrelated capabilities share one protocol |
+| `app/tracing.py` | `begin_trace`, `observe`, `finish_trace` | 219 lines, 4 adapters, fail-open | **Deep.** A small interface with a large implementation |
 | `app/config.py` | `get_settings()` | Hand-rolled `.env` parser, read on each call | **Shallow.** No validation, no cache, ambient state |
-| `app/customer_store.py` | `CustomerStore`, 8 methods | In-memory and Postgres adapters | **Reasonably deep.** Wide interface. Never wired into the app |
+| `app/customer_store.py` | `CustomerStore`, 8 methods | In-memory and Postgres adapters | **Moderately deep.** Wide interface. Never wired into the app |
 | `app/conversation_store.py` | `ConversationStore`, 2 methods | In-memory and Postgres adapters | **Deep.** Never wired into the app |
 | `app/data_loader.py` | Loaders, chunkers, embedders | 512 lines | **Deep utility.** Mixes ingestion, chunking policy, dedup, and a vendor SDK |
 | `app/main.py` | 7 HTTP routes | Thin, but reaches into `agent` globals | **Shallow.** No validation, no error boundary, no auth |
@@ -39,7 +39,7 @@ places. Delete the historical scaffolding that sits on the public interface.
 
 ## The findings that matter
 
-### 1. The `agent.py` god module had two implementations of one interface
+### 1. `agent.py` had two implementations of one interface
 
 `handle_message` (sync) and `handle_message_stream` (async) each did this work again: history
 load, customer context, model loop, tool execution, order linkage, trace observation,
@@ -48,11 +48,11 @@ how it emitted tokens.
 
 A fix to tool semantics had to be made twice. In time, it would be made once.
 
-The interface was also not honest. `mode: str` selected one of four historical "phases". The
+The interface was also unclear. `mode: str` selected one of four historical "phases". The
 caller could not know what a mode guaranteed. Nothing validated the mode. A display concern was
 on the production interface.
 
-### 2. `mode` was a hypothetical seam presented as a real one
+### 2. `mode` was a hypothetical seam
 
 Only one adapter was deployed at a time. `_repo_for_mode` built a new `InMemoryRepository` or
 `PostgresRepository` on each request. So the seam cost a connection per message and gave back a
@@ -105,8 +105,8 @@ With `SUPPORTBOT_DATA_BACKEND=memory DATABASE_URL=`, `test_phase_modes.py` passe
 
 ### 7. The tests crossed the interface instead of using it
 
-The tests patched `backend.app.agent.get_repository` and read `SESSION_MEMORY`. That is the
-classic sign that a module has the wrong shape. The test wants to replace a dependency that the
+The tests patched `backend.app.agent.get_repository` and read `SESSION_MEMORY`. That shows that the
+module has the wrong shape. The test wants to replace a dependency that the
 module creates internally. It cannot, because the module does not accept it.
 
 ### 8. Production controls were absent at the seam where they belong
@@ -120,7 +120,7 @@ module creates internally. It cannot, because the module does not accept it.
 - CORS was `*`. There was no authentication and no rate limit.
 - The health endpoint checked nothing about its dependencies.
 
-These are not style issues. They separate a demo from a service.
+These issues affect correctness and operation. They separate a demo from a service.
 
 ### 9. Policy lived in an `if` statement inside a tool
 
@@ -129,7 +129,7 @@ delivery and reason. The reply was the tool message. You could not test the busi
 the agent. You could not change the rule without changing the agent. The roadmap already named
 this: "policy as code".
 
-### 10. Duplicate sources of truth and dead weight
+### 10. Duplicate sources of truth and dead code
 
 - `backend/app/data.py` hardcoded the same 15 documents that `backend/knowledge/*.md` holds.
 - The stop-word list appeared inline in `repository.py`. The copy in `agent.py` was dead.

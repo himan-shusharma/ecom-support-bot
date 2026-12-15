@@ -98,6 +98,6 @@ them:
 - Full authentication, tenant isolation, and session ownership. These belong to the layer in
   front of the service. The repository now has a boundary that they can plug into.
 - A real ticketing provider. `TicketSink` is the seam. `JsonlTicketSink` is durable and
-  auditable. A Zendesk or Intercom adapter is a drop-in.
+  auditable. A Zendesk or Intercom adapter can use the same seam.
 - Regeneration of the in-memory knowledge corpus from `backend/knowledge/*.md`. The duplication is
   documented and is a known limit.
