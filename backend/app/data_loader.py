@@ -312,14 +312,6 @@ def _chunk_fixed(
     return chunks
 
 
-def _split_sentences(text: str) -> list[str]:
-    """Split text into sentences on '. ', '? ', '! ' boundaries."""
-    import re
-
-    parts = re.split(r"(?<=[.?!])\s+", text.strip())
-    return [p.strip() for p in parts if p.strip()]
-
-
 def _chunk_semantic(documents: list[KnowledgeDocument]) -> list[KnowledgeChunk]:
     """Each paragraph becomes its own chunk, preserving natural topic boundaries.
 

@@ -60,8 +60,8 @@ The request shows:
 | Refund requests | Checks delivery status before the request |
 | Chat UI | Streams tokens, tool activity, and sources over SSE |
 | Customer memory | Stores orders and facts in Postgres with a 90-day fact TTL |
-| Tests | Retrieval, agent, unsafe request, synthetic, and end-to-end checks |
-| Results page | Available at `GET /eval` and `GET /eval/memory` |
+| Tests | Retrieval, agent, unsafe request, synthetic, end-to-end, API contract, and control checks |
+| Results page | Available at `GET /eval`; memory results at `POST /eval/memory` |
 | CI | Checks saved retrieval and unsafe request baselines |
 | Tracing | Optional Langfuse traces for live runs |
 
@@ -69,12 +69,12 @@ The request shows:
 
 | Area | Current limit |
 |---|---|
-| Access | No authentication, tenant isolation, or rate limiting. CORS is open |
-| Agent loop | No limit for tool rounds, tokens, cost, retries, or request time |
-| Customer memory | Stored facts aren't cleaned before they enter later prompts |
-| Errors | Some internal errors can reach the client |
-| Database | Connections aren't pooled |
-| Human handoff | It isn't connected to an external support system |
+| Access | A shared-secret API key boundary, per-client rate limiting, and configurable CORS exist, but there is no authentication, tenant isolation, or session ownership. A gateway owns identity |
+| Agent loop | Tool rounds are capped and provider calls have timeouts and retries; there is no per-conversation token or cost budget yet |
+| Customer memory | Facts are sanitized, capped, and delimited as untrusted data, but there is no review step before they are stored |
+| Human handoff | Tickets go to an in-memory or JSONL sink (`SUPPORTBOT_TICKET_LOG`); no external support system is connected |
+| Database | Connections are pooled, but schema migrations are still applied by hand |
+| Knowledge sources | `backend/app/data.py` duplicates the markdown corpus in `backend/knowledge/` for the in-memory path |
 
 ## Quick start
 
