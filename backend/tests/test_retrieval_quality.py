@@ -272,11 +272,12 @@ def _anthropic_key() -> str | None:
 
 def _make_postgres_repo(enable_reranking: bool = False, enable_query_rewriting: bool = False):
     from backend.app.data import KNOWLEDGE_BASE, ORDERS
+    from backend.app.database import PostgresDatabase
     from backend.app.repository import InMemoryRepository, PostgresRepository
 
     fallback = InMemoryRepository(orders=ORDERS, knowledge_documents=KNOWLEDGE_BASE)
     return PostgresRepository(
-        database_url=_db_url(),
+        database=PostgresDatabase(_db_url()),
         fallback=fallback,
         voyage_api_key=_voyage_key(),
         enable_reranking=enable_reranking,

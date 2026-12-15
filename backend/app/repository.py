@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 from functools import lru_cache
@@ -9,8 +10,40 @@ from .config import get_settings
 from .data import KNOWLEDGE_BASE, ORDERS
 from .database import Database, get_database
 from .relevance import attach, clamp01, from_keyword, from_rrf, from_ts_rank
-from .text import query_terms
 from .vectors import to_pgvector
+
+_STOP_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "can",
+        "do",
+        "does",
+        "for",
+        "have",
+        "how",
+        "i",
+        "is",
+        "it",
+        "my",
+        "of",
+        "or",
+        "the",
+        "to",
+        "what",
+        "when",
+        "where",
+        "why",
+        "you",
+    }
+)
+
+
+def query_terms(text: str) -> set[str]:
+    """Meaningful terms of a query, with stop words removed."""
+    return {token for token in re.findall(r"[a-z0-9]+", text.lower()) if token not in _STOP_WORDS}
 
 
 class Repository(Protocol):

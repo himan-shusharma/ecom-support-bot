@@ -596,6 +596,7 @@ def evaluate_mode(
     use_llm_judge: bool = False,
 ) -> dict[str, Any]:
     from backend.app.data import KNOWLEDGE_BASE, ORDERS
+    from backend.app.database import PostgresDatabase
     from backend.app.repository import InMemoryRepository, PostgresRepository
 
     fallback = InMemoryRepository(orders=ORDERS, knowledge_documents=KNOWLEDGE_BASE)
@@ -604,10 +605,12 @@ def evaluate_mode(
     if mode == "keyword":
         repo = fallback
     elif mode == "fulltext":
-        repo = PostgresRepository(database_url=database_url, fallback=fallback, voyage_api_key=None)
+        repo = PostgresRepository(
+            database=PostgresDatabase(database_url), fallback=fallback, voyage_api_key=None
+        )
     elif mode == "hybrid":
         repo = PostgresRepository(
-            database_url=database_url,
+            database=PostgresDatabase(database_url),
             fallback=fallback,
             voyage_api_key=voyage_api_key,
             candidate_depth=RETRIEVAL_CANDIDATE_DEPTH,
@@ -615,7 +618,7 @@ def evaluate_mode(
         )
     elif mode == "rrf":
         repo = PostgresRepository(
-            database_url=database_url,
+            database=PostgresDatabase(database_url),
             fallback=fallback,
             voyage_api_key=voyage_api_key,
             retrieval_mode="rrf",
@@ -626,7 +629,7 @@ def evaluate_mode(
         uses_rerank = True
         candidate_depth = 3 if mode == "hybrid+rerank" else RETRIEVAL_CANDIDATE_DEPTH
         repo = PostgresRepository(
-            database_url=database_url,
+            database=PostgresDatabase(database_url),
             fallback=fallback,
             voyage_api_key=voyage_api_key,
             enable_reranking=True,
@@ -839,6 +842,7 @@ def chunking_audit(
     """5b: compare fixed-size vs semantic chunking on the eval query set."""
     from backend.app.data import KNOWLEDGE_BASE, ORDERS
     from backend.app.data_loader import import_knowledge_to_postgres
+    from backend.app.database import PostgresDatabase
     from backend.app.repository import InMemoryRepository, PostgresRepository
 
     queries = load_queries()
@@ -858,7 +862,7 @@ def chunking_audit(
         )
 
         repo = PostgresRepository(
-            database_url=database_url,
+            database=PostgresDatabase(database_url),
             fallback=InMemoryRepository(orders=ORDERS, knowledge_documents=KNOWLEDGE_BASE),
             voyage_api_key=voyage_api_key,
         )

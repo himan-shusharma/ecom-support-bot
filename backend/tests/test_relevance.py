@@ -35,8 +35,8 @@ def test_ts_rank_is_monotonic_bounded_and_saturating():
 
 
 def test_rrf_normalises_against_the_best_possible_fusion():
-    assert from_rrf(2 / 61, k=60, lists=2) == 1.0
-    assert from_rrf(1 / 61, k=60, lists=2) == 0.5
+    assert from_rrf(2 / 61, k=60) == 1.0
+    assert from_rrf(1 / 61, k=60) == 0.5
     assert from_rrf(0.0, k=60) == 0.0
 
 

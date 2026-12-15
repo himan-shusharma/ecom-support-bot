@@ -17,6 +17,9 @@ import os
 import signal
 import sys
 
+# Read before the purge below removes every SUPPORTBOT_* key.
+_TIMEOUT_SECONDS = int(os.environ.get("SUPPORTBOT_TEST_TIMEOUT", "60"))
+
 # Must happen at import time: test modules evaluate skipUnless() at import.
 # Drop every key a developer's shell or .env could have supplied, not a known list.
 for _key in list(os.environ):
@@ -37,8 +40,6 @@ os.environ["ANTHROPIC_API_KEY"] = ""
 os.environ["SUPPORTBOT_TRACE_ENABLED"] = "false"
 os.environ["LANGFUSE_PUBLIC_KEY"] = ""
 os.environ["LANGFUSE_SECRET_KEY"] = ""
-
-_TIMEOUT_SECONDS = int(os.environ.get("SUPPORTBOT_TEST_TIMEOUT", "60"))
 
 
 def _timeout(signum, frame):  # noqa: ANN001, ARG001

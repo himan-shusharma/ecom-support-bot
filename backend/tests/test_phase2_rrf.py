@@ -3,10 +3,13 @@
 from unittest.mock import patch
 
 from backend.app.repository import InMemoryRepository, PostgresRepository
+from backend.tests.fakes import FakeDatabase
 
 
 def _repo(**kwargs):
-    return PostgresRepository("dsn", InMemoryRepository({}, []), voyage_api_key="v", **kwargs)
+    return PostgresRepository(
+        FakeDatabase(), InMemoryRepository({}, []), voyage_api_key="v", **kwargs
+    )
 
 
 def test_rrf_fusion_is_deterministic_duplicate_safe_and_keeps_stage_metadata():

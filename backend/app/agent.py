@@ -117,6 +117,15 @@ class TurnContext:
     returning_customer: bool
 
 
+def _history_messages(
+    session_id: str, conv_store: ConversationStore | None
+) -> list[dict[str, Any]]:
+    """The same two adapters the model path uses: injected store, else process memory."""
+    if conv_store is not None:
+        return conv_store.load_turns(session_id)
+    return list(SESSION_MEMORY.get(session_id, []))
+
+
 def _prepare_turn(
     session_id: str,
     message: str,
@@ -125,10 +134,7 @@ def _prepare_turn(
     customer_store: CustomerStore | None,
 ) -> TurnContext:
     """Load history and customer context once, for both the sync and stream paths."""
-    if conv_store is not None:
-        prior: list[dict[str, Any]] = conv_store.load_turns(session_id)
-    else:
-        prior = SESSION_MEMORY.get(session_id, [])[-MAX_HISTORY_MESSAGES:]
+    prior = _history_messages(session_id, conv_store)[-MAX_HISTORY_MESSAGES:]
     messages: list[dict[str, Any]] = [*prior, {"role": "user", "content": message}]
 
     effective_store = customer_store if customer_store is not None else get_customer_store()
@@ -666,15 +672,6 @@ async def handle_compare(message: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Deterministic fallback — phase1 and phase2, and no-API-key path
 # ---------------------------------------------------------------------------
-
-
-def _history_messages(
-    session_id: str, conv_store: ConversationStore | None
-) -> list[dict[str, Any]]:
-    """The same two adapters the model path uses: injected store, else process memory."""
-    if conv_store is not None:
-        return conv_store.load_turns(session_id)
-    return list(SESSION_MEMORY.get(session_id, []))
 
 
 def _recall_last_order_id(

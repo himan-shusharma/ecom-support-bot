@@ -41,13 +41,13 @@ def from_ts_rank(score: float, half_score: float = FTS_HALF_SCORE) -> float:
     return clamp01(score / (score + half_score))
 
 
-def from_rrf(fused_score: float, k: int, lists: int = 2) -> float:
+def from_rrf(fused_score: float, k: int) -> float:
     """Normalise RRF points against the best possible fused score.
 
-    A document ranked first in every list scores 1.0; first in one of two
-    lists scores 0.5.
+    Retrieval fuses exactly two ranked lists: a document ranked first in both
+    scores 1.0, first in one of them scores 0.5.
     """
-    best = lists / (k + 1)
+    best = 2 / (k + 1)
     if best <= 0:
         return 0.0
     return clamp01(float(fused_score) / best)

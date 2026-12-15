@@ -107,7 +107,7 @@ class Settings:
         )
 
 
-def load_env_file(path: str = ".env") -> None:
+def load_env_file() -> None:
     """Load a .env file into os.environ. Call this from entrypoints only.
 
     Configuration itself never reads .env: tests and libraries must not pick up
@@ -116,9 +116,9 @@ def load_env_file(path: str = ".env") -> None:
     """
     from dotenv import load_dotenv
 
-    if not Path(path).exists():
+    if not Path(".env").exists():
         return
-    load_dotenv(path, override=False)
+    load_dotenv(".env", override=False)
 
 
 @lru_cache(maxsize=1)

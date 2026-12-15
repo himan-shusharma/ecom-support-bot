@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 from backend.app.repository import InMemoryRepository, PostgresRepository
+from backend.tests.fakes import FakeDatabase
 
 
 def _fallback() -> InMemoryRepository:
@@ -16,7 +17,7 @@ def _fallback() -> InMemoryRepository:
 
 def test_reranking_receives_candidate_depth_and_returns_final_depth() -> None:
     repo = PostgresRepository(
-        "dsn",
+        FakeDatabase(),
         _fallback(),
         voyage_api_key="key",
         enable_reranking=True,
@@ -46,7 +47,7 @@ def test_reranking_receives_candidate_depth_and_returns_final_depth() -> None:
 
 def test_shallow_corpus_returns_available_results_without_padding() -> None:
     repo = PostgresRepository(
-        "dsn",
+        FakeDatabase(),
         _fallback(),
         voyage_api_key="key",
         enable_reranking=True,
@@ -67,7 +68,9 @@ def test_shallow_corpus_returns_available_results_without_padding() -> None:
 
 
 def test_rerank_failure_is_marked_degraded() -> None:
-    repo = PostgresRepository("dsn", _fallback(), voyage_api_key="key", enable_reranking=True)
+    repo = PostgresRepository(
+        FakeDatabase(), _fallback(), voyage_api_key="key", enable_reranking=True
+    )
     candidates = [{"id": "a", "content": "doc", "title": "a", "score": 1}]
     with (
         patch.object(repo, "_hybrid_search", return_value=candidates),
