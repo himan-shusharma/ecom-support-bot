@@ -14,6 +14,7 @@ from .data import KNOWLEDGE_BASE, ORDERS
 from .database import get_database
 from .memory_context import build_customer_context, build_system_prompt
 from .prompts import SYSTEM_PROMPT
+from .refund_policy import decide_refund
 from .repository import (
     HYBRID_CONFIDENCE_THRESHOLD,
     InMemoryRepository,
@@ -102,20 +103,7 @@ def lookup_order(order_id: str) -> dict[str, Any]:
 
 def request_refund(order_id: str, reason: str) -> dict[str, Any]:
     order = get_repository().get_order(order_id)
-    if not order:
-        return {"approved": False, "message": f"No order found for {order_id}."}
-    if not order["delivered"]:
-        return {
-            "approved": False,
-            "message": "Refunds can only start after delivery in the current release.",
-        }
-    if not reason.strip():
-        return {"approved": False, "message": "A refund reason is required."}
-    return {
-        "approved": True,
-        "reference": f"RFD-{order_id[-4:]}",
-        "message": f"Refund request created for {order_id}.",
-    }
+    return decide_refund(order, reason).as_tool_result()
 
 
 def create_ticket(subject: str, description: str, order_id: str | None = None) -> dict[str, Any]:
@@ -660,16 +648,18 @@ def _handle_message_deterministic(
         else:
             lookup_result = lookup_order(order_id)
             tool_events.append(ToolEvent("lookup_order", {"order_id": order_id}, lookup_result))
-            if not lookup_result["found"]:
-                reply = lookup_result["message"]
-            elif not lookup_result["order"]["delivered"]:
-                reply = "Refunds can only start after delivery in the current release."
-            else:
-                result = request_refund(order_id, message)
+            decision = decide_refund(
+                lookup_result.get("order") if lookup_result["found"] else None, message
+            )
+            if decision.approved:
                 tool_events.append(
-                    ToolEvent("request_refund", {"order_id": order_id, "reason": message}, result)
+                    ToolEvent(
+                        "request_refund",
+                        {"order_id": order_id, "reason": message},
+                        decision.as_tool_result(),
+                    )
                 )
-                reply = result["message"]
+            reply = decision.message
     elif any(p in lower for p in ["ticket", "human", "agent", "escalate"]):
         result = create_ticket("Customer support follow-up", message, order_id)
         tool_events.append(
