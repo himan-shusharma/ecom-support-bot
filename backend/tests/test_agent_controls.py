@@ -39,7 +39,9 @@ def _response(stop_reason: str, *blocks: MagicMock) -> MagicMock:
     return response
 
 
-class AgentControlTests(unittest.TestCase):
+class AgentTestCase(unittest.TestCase):
+    """Shared setup: an offline agent with a mocked Anthropic client."""
+
     def setUp(self) -> None:
         SESSION_MEMORY.clear()
         agent._FALLBACK_MEMORY.clear()
@@ -63,6 +65,8 @@ class AgentControlTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return client
 
+
+class AgentControlTests(AgentTestCase):
     def test_tool_loop_stops_at_the_round_limit(self) -> None:
         looping = [
             _response("tool_use", _tool_use_block("lookup_order", {"order_id": "ORD-1001"}))
@@ -156,6 +160,61 @@ class AgentControlTests(unittest.TestCase):
         self.assertEqual(payload["sources"], result["sources"])
         self.assertTrue(payload["returning_customer"])
         self.assertEqual(payload["tool_count"], 0)
+
+
+class FakeStream:
+    """Minimal stand-in for the Anthropic message stream context manager."""
+
+    def __init__(self, events: list[MagicMock], final: MagicMock) -> None:
+        self._events = events
+        self._final = final
+
+    def __enter__(self) -> FakeStream:
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+    def __iter__(self):
+        return iter(self._events)
+
+    def get_final_message(self) -> MagicMock:
+        return self._final
+
+
+def _event(kind: str, **fields: Any) -> MagicMock:
+    event = MagicMock()
+    event.type = kind
+    for key, value in fields.items():
+        setattr(event, key, value)
+    return event
+
+
+class StreamPersistenceTests(AgentTestCase):
+    def test_stream_persists_the_same_turns_as_the_sync_path(self) -> None:
+        from backend.app.conversation_store import InMemoryConversationStore
+
+        final = _response("end_turn", _text_block("Hello!"))
+        events = [
+            _event("content_block_start", content_block=MagicMock(type="text")),
+            _event("content_block_delta", delta=MagicMock(type="text_delta", text="Hello!")),
+            _event("content_block_stop"),
+        ]
+        client = self._patch_client()
+        client.messages.stream.return_value = FakeStream(events, final)
+        store = InMemoryConversationStore()
+
+        chunks = list(handle_message_stream("sess-persist", "Hi", conv_store=store))
+
+        self.assertEqual(
+            store.load_turns("sess-persist"),
+            [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "Hello!"},
+            ],
+        )
+        self.assertIn("event: done", "\n".join(chunks))
+        self.assertNotIn("sess-persist", SESSION_MEMORY)
 
 
 if __name__ == "__main__":

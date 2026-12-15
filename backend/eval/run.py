@@ -1614,12 +1614,12 @@ def main() -> None:
 
     import os
 
-    from dotenv import dotenv_values
+    from backend.app.config import load_env_file
 
-    env = dotenv_values(".env")
-    database_url = os.getenv("DATABASE_URL") or env.get("DATABASE_URL")
-    voyage_api_key = os.getenv("VOYAGE_API_KEY") or env.get("VOYAGE_API_KEY")
-    anthropic_api_key = os.getenv("ANTHROPIC_API_KEY") or env.get("ANTHROPIC_API_KEY")
+    load_env_file()
+    database_url = os.getenv("DATABASE_URL")
+    voyage_api_key = os.getenv("VOYAGE_API_KEY")
+    anthropic_api_key = os.getenv("ANTHROPIC_API_KEY")
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
