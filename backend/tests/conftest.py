@@ -34,8 +34,11 @@ def _timeout(signum, frame):  # noqa: ANN001, ARG001
 
 
 def pytest_runtest_setup(item) -> None:  # noqa: ANN001, ARG001
+    from backend.app.agent import _FALLBACK_MEMORY, SESSION_MEMORY
     from backend.app.config import reset_settings
 
+    SESSION_MEMORY.clear()
+    _FALLBACK_MEMORY.clear()
     reset_settings()
     if hasattr(signal, "SIGALRM"):
         signal.signal(signal.SIGALRM, _timeout)

@@ -189,13 +189,17 @@ class ChunkingDecisionDocTests(unittest.TestCase):
     def test_chunking_decision_doc_exists(self) -> None:
         from pathlib import Path
 
-        path = Path("plans/decisions/chunking.md")
+        path = Path(__file__).resolve().parents[2] / "plans/decisions/chunking.md"
         self.assertTrue(path.exists(), "plans/decisions/chunking.md must exist")
 
     def test_chunking_decision_names_a_winner(self) -> None:
         from pathlib import Path
 
-        content = Path("plans/decisions/chunking.md").read_text().lower()
+        content = (
+            (Path(__file__).resolve().parents[2] / "plans/decisions/chunking.md")
+            .read_text()
+            .lower()
+        )
         has_conclusion = "winner" in content or "decision" in content
         self.assertTrue(has_conclusion, "chunking.md must state a conclusion")
         names_strategy = "fixed" in content or "semantic" in content

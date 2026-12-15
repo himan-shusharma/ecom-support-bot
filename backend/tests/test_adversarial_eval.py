@@ -468,19 +468,9 @@ class SystemPromptInjectionGuardTests(unittest.TestCase):
 
 
 def _anthropic_key() -> str | None:
-    import os
-    from pathlib import Path
+    from backend.tests.env_helpers import read_env
 
-    val = os.getenv("ANTHROPIC_API_KEY")
-    if val:
-        return val
-    env = Path(".env")
-    if env.exists():
-        for line in env.read_text().splitlines():
-            if line.startswith("ANTHROPIC_API_KEY="):
-                v = line[len("ANTHROPIC_API_KEY=") :]
-                return v if v else None
-    return None
+    return read_env("ANTHROPIC_API_KEY")
 
 
 class PoisonedChunkTest(unittest.TestCase):
