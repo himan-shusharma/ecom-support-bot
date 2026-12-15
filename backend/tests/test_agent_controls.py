@@ -247,8 +247,8 @@ class StreamPersistenceTests(AgentTestCase):
             agent._handle_message_deterministic(
                 "sess-det", "where is my order ORD-1001", mode="phase1", conv_store=store
             )
-            agent._handle_message_deterministic(
-                "sess-det", "refund please", mode="phase1", conv_store=store
+            recalled = agent._handle_message_deterministic(
+                "sess-det", "where is my order?", mode="phase1", conv_store=store
             )
 
         self.assertEqual(
@@ -256,6 +256,7 @@ class StreamPersistenceTests(AgentTestCase):
             ["user", "assistant", "user", "assistant"],
         )
         # The order id is recalled from the store, not from a second memory.
+        self.assertIn("ORD-1001", recalled["reply"])
         self.assertNotIn("sess-det", SESSION_MEMORY)
 
 

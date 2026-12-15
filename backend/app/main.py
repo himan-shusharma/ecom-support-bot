@@ -76,8 +76,16 @@ def require_api_key(authorization: Annotated[str | None, Header()] = None) -> No
     expected = get_settings().api_key
     if not expected:
         return
-    if not hmac.compare_digest(authorization or "", f"Bearer {expected}"):
+    if not _matches_api_key(authorization, expected):
         raise HTTPException(status_code=401, detail="unauthorized")
+
+
+def _matches_api_key(provided: str | None, expected: str) -> bool:
+    """Constant-time comparison over bytes: headers may carry non-ASCII text."""
+    return hmac.compare_digest(
+        (provided or "").encode("utf-8", "surrogateescape"),
+        f"Bearer {expected}".encode(),
+    )
 
 
 def _trusted_proxies() -> set[str]:

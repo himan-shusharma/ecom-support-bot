@@ -85,6 +85,19 @@ def test_chat_persists_to_the_injected_conversation_store() -> None:
     assert [turn["role"] for turn in store.load_turns("s1")] == ["user", "assistant"]
 
 
+def test_api_key_check_handles_non_ascii_header() -> None:
+    """A hostile header must be a 401, not a 500 from compare_digest."""
+    from fastapi import HTTPException
+
+    from backend.app.main import require_api_key
+
+    with patch("backend.app.main.get_settings", return_value=MagicMock(api_key="secret")):
+        require_api_key("Bearer secret")  # the correct key passes
+        with pytest.raises(HTTPException) as caught:
+            require_api_key("Bearer caf\xe9")
+    assert caught.value.status_code == 401
+
+
 def test_unhandled_error_is_generic_and_correlated() -> None:
     raising_client = TestClient(app, raise_server_exceptions=False)
     with patch(

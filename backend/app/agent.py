@@ -462,12 +462,12 @@ def _handle_message_stream_impl(
             yield _sse("error", _error_payload(request_id))
         return
 
-    import anthropic
-
     tool_events: list[ToolEvent] = []
     final_reply = ""
 
     try:
+        import anthropic
+
         repo = _repo_for_mode("phase4")
         if hasattr(repo, "tracer"):
             repo.tracer = trace

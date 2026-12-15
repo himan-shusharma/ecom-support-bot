@@ -22,7 +22,7 @@ failure first, then fix it, then publish the difference.
 
 | Symptom | Measurement |
 |---|---|
-| Full suite, ambient `.env` present | 418 passed, 15 skipped, ~2.4s (was: hang) |
+| Full suite, ambient `.env` present | 419 passed, 15 skipped, ~2.8s (was: hang) |
 | Per-test blocking | Watchdog fails a single test after 60s instead of hanging the run |
 | Durable stores | Selected from settings and injected into the API; both use the shared pool |
 | Pool | Bounded, tested for reuse, exhaustion, discard-on-failure, and concurrency |

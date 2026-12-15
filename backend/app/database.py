@@ -112,21 +112,18 @@ class PostgresDatabase:
         # section decides whether a slot exists, so concurrent acquires cannot
         # both grow the pool past max_size.
         with self._lock:
+            # We already hold a slot, so after the decrement there is always room
+            # to re-reserve it; only a concurrent close can forbid the swap.
             self._created = max(0, self._created - 1)
             pool_closed = self._closed
-            if not pool_closed and self._created < self._max_size:
+            if not pool_closed:
                 self._created += 1
-                may_replace = True
-            else:
-                may_replace = False
         try:
             connection.close()
         except Exception:
             _LOG.debug("closing a dead connection failed", exc_info=True)
-        if not may_replace:
-            if pool_closed:
-                raise PoolClosedError("database pool is closed")
-            raise PoolExhaustedError("no free slot to replace a dead connection")
+        if pool_closed:
+            raise PoolClosedError("database pool is closed")
         try:
             return self._connector()
         except BaseException:
